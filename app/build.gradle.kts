@@ -78,4 +78,6 @@ dependencies {
     implementation(libs.androidx.appcompat)
     implementation(libs.google.material)
     implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
 }
