@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">AutoClick</string>
+    <string name="status_ready">AutoClick Ready</string>
+    <string name="accessibility_service_label">AutoClick Service</string>
+    <string name="accessibility_service_description">Placeholder accessibility service for AutoClick gesture automation.</string>
+</resources>
