@@ -1,7 +1,7 @@
 # AutoClick Android Project Rules
 
 ## Environment & Build Strategy
-- Project root: `/home/shido/Documents/Antigravity/autoclick`
+- Project root: `.`
 - Before checking installed tools, read `.env.local` (if present). Do NOT scan the filesystem for JDK, Gradle, or Android SDK.
 - If `.env.local` is missing or reports a missing required tool, tell the user to run `bash scripts/check-env.sh` instead of probing.
 - Builds happen on **GitHub Actions** (`.github/workflows/release.yml`), not locally, unless `.env.local` shows `LOCAL_ANDROID_SDK=found`.
@@ -11,7 +11,7 @@
 - Language: Kotlin (Android Views + XML + Material 3; NO Jetpack Compose for overlays or MainActivity — Views avoid Compose LifecycleOwner/overlay issues and keep the APK tiny).
 - Build: Android Gradle Plugin `9.0.1` (or newer compatible `9.x`) + Gradle `9.1.0+` + JDK `17+`. AGP 9.x includes built-in Kotlin support; do not apply the legacy standalone Kotlin Gradle plugin unless explicitly required.
 - SDK levels: `minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`.
-- Package ID: `com.shido.autoclick` (change before v0.1.0 if desired).
+- Package ID: `com.auto.autoclick` (change before v0.1.0 if desired).
 - Minimal dependencies only: AndroidX Core/AppCompat, Material, Kotlin Coroutines. Do NOT add third-party NTP libraries or unrequested frameworks.
 
 ## Locked Architecture
