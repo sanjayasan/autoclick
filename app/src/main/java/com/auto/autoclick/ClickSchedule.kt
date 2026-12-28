@@ -1,0 +1,156 @@
+package com.auto.autoclick
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+data class ResolvedTarget(
+    val targetEpochMs: Long,
+    val isNextDay: Boolean,
+    val localDate: LocalDate,
+    val localTime: LocalTime,
+    val formattedTarget: String,
+    val zoneLabel: String
+)
+
+object ClickSchedule {
+    const val MIN_INTERVAL_MS = 10L
+    const val MAX_INTERVAL_MS = 3_600_000L
+    const val MIN_DURATION_MS = 1L
+    const val MAX_DURATION_MS = 86_400_000L
+    const val MIN_STROKE_DURATION_MS = 1L
+    const val MAX_STROKE_DURATION_MS = 35L
+    const val DEFAULT_INTERVAL_MS = 100L
+    const val DEFAULT_DURATION_MS = 5_000L
+    const val BUSY_WAIT_WINDOW_MS = 20L
+
+    private val CLOCK_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+
+    private val ZONE_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("zzz", Locale.getDefault())
+
+    private val TARGET_TIME_REGEX =
+        Regex("^(\\d{1,2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d{1,3}))?)?$")
+
+    fun formatClockTime(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(CLOCK_FORMATTER)
+    }
+
+    fun formatZoneAbbreviation(
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        epochMs: Long = 0L
+    ): String {
+        val instant = Instant.ofEpochMilli(epochMs)
+        return ZonedDateTime.ofInstant(instant, zoneId).format(ZONE_FORMATTER)
+    }
+
+    /**
+     * Parses `HH:mm:ss.SSS` (also accepts `HH:mm:ss`, `HH:mm:ss.S`, `HH:mm:ss.SS`, or `HH:mm`).
+     * Returns null if malformed or out of range.
+     */
+    fun parseTargetTime(raw: String): LocalTime? {
+        val trimmed = raw.trim()
+        val match = TARGET_TIME_REGEX.matchEntire(trimmed) ?: return null
+
+        val hour = match.groupValues[1].toIntOrNull() ?: return null
+        val minute = match.groupValues[2].toIntOrNull() ?: return null
+        val second = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+        val fractionRaw = match.groupValues[4]
+        val millis = if (fractionRaw.isEmpty()) {
+            0
+        } else {
+            fractionRaw.padEnd(3, '0').toIntOrNull() ?: return null
+        }
+
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..59 || millis !in 0..999) {
+            return null
+        }
+
+        return LocalTime.of(hour, minute, second, millis * 1_000_000)
+    }
+
+    /**
+     * Resolves [targetTime] relative to [nowInternetEpochMs] in [zoneId].
+     * If the target time today has already passed (or equals now), rolls forward to tomorrow.
+     */
+    fun resolveTargetEpochMs(
+        targetTime: LocalTime,
+        nowInternetEpochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): ResolvedTarget {
+        val nowZdt = Instant.ofEpochMilli(nowInternetEpochMs).atZone(zoneId)
+        val todayZdt = nowZdt.toLocalDate().atTime(targetTime).atZone(zoneId)
+        val isNextDay = todayZdt.toInstant().toEpochMilli() <= nowInternetEpochMs
+        val targetZdt = if (isNextDay) {
+            nowZdt.toLocalDate().plusDays(1).atTime(targetTime).atZone(zoneId)
+        } else {
+            todayZdt
+        }
+        val targetEpochMs = targetZdt.toInstant().toEpochMilli()
+        return ResolvedTarget(
+            targetEpochMs = targetEpochMs,
+            isNextDay = isNextDay,
+            localDate = targetZdt.toLocalDate(),
+            localTime = targetTime,
+            formattedTarget = targetTime.format(CLOCK_FORMATTER),
+            zoneLabel = formatZoneAbbreviation(zoneId, targetEpochMs)
+        )
+    }
+
+    /**
+     * Suggests the next whole minute at least ~60s ahead of [nowInternetEpochMs],
+     * formatted as `HH:mm:ss.SSS` in [zoneId].
+     */
+    fun suggestDefaultTargetTime(
+        nowInternetEpochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val suggestedZdt = Instant.ofEpochMilli(nowInternetEpochMs + 60_000L)
+            .atZone(zoneId)
+            .withSecond(0)
+            .withNano(0)
+        return suggestedZdt.toLocalTime().format(CLOCK_FORMATTER)
+    }
+
+    fun parseIntervalMs(raw: String): Long? {
+        val value = raw.trim().toLongOrNull() ?: return null
+        return value.takeIf { it in MIN_INTERVAL_MS..MAX_INTERVAL_MS }
+    }
+
+    fun parseDurationMs(raw: String): Long? {
+        val value = raw.trim().toLongOrNull() ?: return null
+        return value.takeIf { it in MIN_DURATION_MS..MAX_DURATION_MS }
+    }
+
+    /**
+     * Caps gesture stroke duration safely below [intervalMs] so consecutive taps
+     * leave headroom and do not overlap in Android's gesture dispatcher.
+     */
+    fun computeSafeStrokeDurationMs(intervalMs: Long): Long {
+        require(intervalMs >= MIN_INTERVAL_MS) { "intervalMs must be >= $MIN_INTERVAL_MS" }
+        return (intervalMs / 2L).coerceIn(MIN_STROKE_DURATION_MS, MAX_STROKE_DURATION_MS)
+    }
+
+    fun formatCountdown(remainingMs: Long): String {
+        val clamped = remainingMs.coerceAtLeast(0L)
+        val totalSeconds = clamped / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds % 3_600L) / 60L
+        val seconds = totalSeconds % 60L
+        val millis = clamped % 1_000L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%02d:%02d.%01d", minutes, seconds, millis / 100L)
+        }
+    }
+
+    fun formatOffsetMs(offsetMs: Long): String {
+        return if (offsetMs >= 0L) "+${offsetMs} ms" else "${offsetMs} ms"
+    }
+}
