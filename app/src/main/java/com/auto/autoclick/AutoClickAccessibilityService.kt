@@ -884,7 +884,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
 
             NtpSyncStatus.ERROR -> Quad(
-                MaterialColors.getColor(dot, com.google.android.material.R.attr.colorError),
+                MaterialColors.getColor(dot, androidx.appcompat.R.attr.colorError),
                 getString(R.string.overlay_sync_status_error),
                 runPhase != RunPhase.RUNNING,
                 getString(R.string.overlay_sync_button)
@@ -912,7 +912,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         if (parsed == null) {
             helper.text = getString(R.string.overlay_target_time_invalid)
             helper.setTextColor(
-                MaterialColors.getColor(helper, com.google.android.material.R.attr.colorError)
+                MaterialColors.getColor(helper, androidx.appcompat.R.attr.colorError)
             )
             return
         }
@@ -1194,7 +1194,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         val statusView = runStatusText ?: return
         statusView.text = message
         statusView.setTextColor(
-            MaterialColors.getColor(statusView, com.google.android.material.R.attr.colorError)
+            MaterialColors.getColor(statusView, androidx.appcompat.R.attr.colorError)
         )
         statusView.visibility = View.VISIBLE
     }
@@ -1242,7 +1242,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
                     statusView.text = message
                     statusView.setTextColor(
                         if (lastStatusIsError) {
-                            MaterialColors.getColor(statusView, com.google.android.material.R.attr.colorError)
+                            MaterialColors.getColor(statusView, androidx.appcompat.R.attr.colorError)
                         } else {
                             MaterialColors.getColor(statusView, com.google.android.material.R.attr.colorOnSurfaceVariant)
                         }
@@ -1265,13 +1265,13 @@ class AutoClickAccessibilityService : AccessibilityService() {
         startStopButton?.let { button ->
             if (isIdle) {
                 button.setText(R.string.overlay_arm_start)
-                val bg = MaterialColors.getColor(button, com.google.android.material.R.attr.colorPrimary)
+                val bg = MaterialColors.getColor(button, androidx.appcompat.R.attr.colorPrimary)
                 val fg = MaterialColors.getColor(button, com.google.android.material.R.attr.colorOnPrimary)
                 button.backgroundTintList = ColorStateList.valueOf(bg)
                 button.setTextColor(fg)
             } else {
                 button.setText(R.string.overlay_stop)
-                val bg = MaterialColors.getColor(button, com.google.android.material.R.attr.colorError)
+                val bg = MaterialColors.getColor(button, androidx.appcompat.R.attr.colorError)
                 val fg = MaterialColors.getColor(button, com.google.android.material.R.attr.colorOnError)
                 button.backgroundTintList = ColorStateList.valueOf(bg)
                 button.setTextColor(fg)
