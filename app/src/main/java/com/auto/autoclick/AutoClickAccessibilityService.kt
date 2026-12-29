@@ -30,7 +30,9 @@ import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textview.MaterialTextView
+import java.time.LocalTime
 import java.time.ZoneId
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -110,7 +112,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var syncStatusText: MaterialTextView? = null
     private var syncButton: MaterialButton? = null
     private var timezoneBadge: MaterialTextView? = null
-    private var targetTimeInput: EditText? = null
+    private var targetHourInput: EditText? = null
+    private var targetMinuteInput: EditText? = null
+    private var targetSecondInput: EditText? = null
+    private var targetMillisInput: EditText? = null
     private var targetTimeHelperText: MaterialTextView? = null
     private var intervalInput: EditText? = null
     private var durationInput: EditText? = null
@@ -279,7 +284,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         syncStatusText = root.findViewById(R.id.syncStatusText)
         syncButton = root.findViewById(R.id.syncButton)
         timezoneBadge = root.findViewById(R.id.timezoneBadge)
-        targetTimeInput = root.findViewById(R.id.targetTimeInput)
+        targetHourInput = root.findViewById(R.id.targetHourInput)
+        targetMinuteInput = root.findViewById(R.id.targetMinuteInput)
+        targetSecondInput = root.findViewById(R.id.targetSecondInput)
+        targetMillisInput = root.findViewById(R.id.targetMillisInput)
         targetTimeHelperText = root.findViewById(R.id.targetTimeHelperText)
         intervalInput = root.findViewById(R.id.intervalInput)
         durationInput = root.findViewById(R.id.durationInput)
@@ -306,7 +314,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         syncStatusText = null
         syncButton = null
         timezoneBadge = null
-        targetTimeInput = null
+        targetHourInput = null
+        targetMinuteInput = null
+        targetSecondInput = null
+        targetMillisInput = null
         targetTimeHelperText = null
         intervalInput = null
         durationInput = null
@@ -387,28 +398,93 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
         }
 
-        targetTimeInput?.let { input ->
-            installInputFocusHandling(input)
-            input.doAfterTextChanged {
-                updateTargetTimeHelper(force = true)
-            }
+        targetHourInput?.let { input ->
+            installInputFocusHandling(input, nextInput = targetMinuteInput, padDigits = 2, maxVal = 23)
+            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+        }
+        targetMinuteInput?.let { input ->
+            installInputFocusHandling(input, nextInput = targetSecondInput, padDigits = 2, maxVal = 59)
+            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+        }
+        targetSecondInput?.let { input ->
+            installInputFocusHandling(input, nextInput = targetMillisInput, padDigits = 2, maxVal = 59)
+            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+        }
+        targetMillisInput?.let { input ->
+            installInputFocusHandling(input, nextInput = null, padDigits = 3, maxVal = 999)
+            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
         }
         intervalInput?.let { installInputFocusHandling(it) }
         durationInput?.let { installInputFocusHandling(it) }
     }
 
+    private fun allInputs(): List<EditText> = listOfNotNull(
+        targetHourInput,
+        targetMinuteInput,
+        targetSecondInput,
+        targetMillisInput,
+        intervalInput,
+        durationInput
+    )
+
+    private fun parseTargetTimeFromFields(): LocalTime? {
+        return ClickSchedule.parseTargetTimeParts(
+            hourRaw = targetHourInput?.text?.toString().orEmpty(),
+            minuteRaw = targetMinuteInput?.text?.toString().orEmpty(),
+            secondRaw = targetSecondInput?.text?.toString().orEmpty(),
+            millisRaw = targetMillisInput?.text?.toString().orEmpty()
+        )
+    }
+
+    private fun padTimeField(input: EditText, padDigits: Int, maxVal: Int) {
+        val raw = input.text?.toString().orEmpty().trim()
+        if (raw.isEmpty()) return
+        val value = raw.toIntOrNull() ?: return
+        if (value !in 0..maxVal) return
+        val padded = String.format(Locale.US, "%0${padDigits}d", value)
+        if (raw != padded) {
+            input.setText(padded)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
-    private fun installInputFocusHandling(input: EditText) {
+    private fun installInputFocusHandling(
+        input: EditText,
+        nextInput: EditText? = null,
+        padDigits: Int? = null,
+        maxVal: Int? = null
+    ) {
+        input.setSelectAllOnFocus(true)
+        var shouldSelectAllOnTap = false
+
         input.setOnTouchListener { v, event ->
-            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
-                pendingFocusClear = null
-                setOverlayFocusable(true)
-                v.post {
-                    if (overlayView != null && isOverlayFocusable) {
-                        v.requestFocus()
-                        showSoftKeyboard(v)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
+                    pendingFocusClear = null
+                    shouldSelectAllOnTap = !v.hasFocus()
+                    setOverlayFocusable(true)
+                    v.post {
+                        if (overlayView != null && isOverlayFocusable) {
+                            v.requestFocus()
+                            showSoftKeyboard(v)
+                        }
                     }
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (shouldSelectAllOnTap) {
+                        shouldSelectAllOnTap = false
+                        v.post {
+                            if (overlayView != null && input.hasFocus()) {
+                                input.selectAll()
+                            }
+                        }
+                    }
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    shouldSelectAllOnTap = false
                 }
             }
             false
@@ -419,17 +495,46 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
                 pendingFocusClear = null
                 setOverlayFocusable(true)
+                input.post {
+                    if (overlayView != null && input.hasFocus()) {
+                        input.selectAll()
+                    }
+                }
             } else {
+                if (padDigits != null && maxVal != null) {
+                    padTimeField(input, padDigits, maxVal)
+                }
                 scheduleFocusCheck()
             }
         }
 
         input.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
-                clearInputFocusAndRestoreFlags()
-                true
-            } else {
-                false
+            when (actionId) {
+                EditorInfo.IME_ACTION_NEXT -> {
+                    if (nextInput != null) {
+                        pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
+                        pendingFocusClear = null
+                        setOverlayFocusable(true)
+                        nextInput.requestFocus()
+                        nextInput.post {
+                            if (overlayView != null && nextInput.hasFocus()) {
+                                nextInput.selectAll()
+                                showSoftKeyboard(nextInput)
+                            }
+                        }
+                        true
+                    } else {
+                        clearInputFocusAndRestoreFlags()
+                        true
+                    }
+                }
+
+                EditorInfo.IME_ACTION_DONE -> {
+                    clearInputFocusAndRestoreFlags()
+                    true
+                }
+
+                else -> false
             }
         }
 
@@ -447,10 +552,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
         val check = Runnable {
             pendingFocusClear = null
-            val anyInputFocused = targetTimeInput?.hasFocus() == true ||
-                intervalInput?.hasFocus() == true ||
-                durationInput?.hasFocus() == true
-            if (!anyInputFocused) {
+            if (allInputs().none { it.hasFocus() }) {
                 clearInputFocusAndRestoreFlags()
             }
         }
@@ -486,14 +588,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
         pendingFocusClear = null
 
-        val focusedView = targetTimeInput?.takeIf { it.hasFocus() }
-            ?: intervalInput?.takeIf { it.hasFocus() }
-            ?: durationInput?.takeIf { it.hasFocus() }
-            ?: overlayView
+        val inputs = allInputs()
+        val focusedView = inputs.firstOrNull { it.hasFocus() } ?: overlayView
 
-        targetTimeInput?.clearFocus()
-        intervalInput?.clearFocus()
-        durationInput?.clearFocus()
+        inputs.forEach { it.clearFocus() }
 
         focusedView?.let { hideSoftKeyboard(it) }
         setOverlayFocusable(false)
@@ -834,10 +932,21 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     private fun maybePrefillDefaultTargetTime() {
-        val input = targetTimeInput ?: return
-        if (!input.text.isNullOrBlank()) return
+        val hour = targetHourInput ?: return
+        val minute = targetMinuteInput ?: return
+        val second = targetSecondInput ?: return
+        val millis = targetMillisInput ?: return
+        val hasAnyInput = !hour.text.isNullOrBlank() ||
+            !minute.text.isNullOrBlank() ||
+            !second.text.isNullOrBlank() ||
+            !millis.text.isNullOrBlank()
+        if (hasAnyInput) return
         val nowInternetMs = ntpClient.currentInternetTimeMs() ?: return
-        input.setText(ClickSchedule.suggestDefaultTargetTime(nowInternetMs))
+        val parts = ClickSchedule.suggestDefaultTargetTimeParts(nowInternetMs)
+        hour.setText(parts.hour)
+        minute.setText(parts.minute)
+        second.setText(parts.second)
+        millis.setText(parts.millis)
     }
 
     private fun updateTimezoneBadge() {
@@ -899,7 +1008,6 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
     private fun updateTargetTimeHelper(force: Boolean) {
         val helper = targetTimeHelperText ?: return
-        val raw = targetTimeInput?.text?.toString().orEmpty()
         val nowInternetMs = ntpClient.currentInternetTimeMs()
         val currentSecondBucket = nowInternetMs?.let { it / 1_000L } ?: Long.MIN_VALUE
 
@@ -908,7 +1016,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         }
         lastHelperRefreshSecond = currentSecondBucket
 
-        val parsed = ClickSchedule.parseTargetTime(raw)
+        val parsed = parseTargetTimeFromFields()
         if (parsed == null) {
             helper.text = getString(R.string.overlay_target_time_invalid)
             helper.setTextColor(
@@ -991,7 +1099,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return
         }
 
-        val parsedTime = ClickSchedule.parseTargetTime(targetTimeInput?.text?.toString().orEmpty())
+        val parsedTime = parseTargetTimeFromFields()
         if (parsedTime == null) {
             showStatusError(getString(R.string.overlay_status_invalid_time))
             return
@@ -1255,9 +1363,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
     private fun updateRunUi() {
         val isIdle = runPhase == RunPhase.IDLE
-        targetTimeInput?.isEnabled = isIdle
-        intervalInput?.isEnabled = isIdle
-        durationInput?.isEnabled = isIdle
+        allInputs().forEach { it.isEnabled = isIdle }
         setTargetButton?.isEnabled = isIdle
         syncButton?.isEnabled = runPhase != RunPhase.RUNNING &&
             ntpClient.state.value.status != NtpSyncStatus.SYNCING

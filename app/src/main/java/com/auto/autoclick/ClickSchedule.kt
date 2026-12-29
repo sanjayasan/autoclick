@@ -17,6 +17,13 @@ data class ResolvedTarget(
     val zoneLabel: String
 )
 
+data class TargetTimeParts(
+    val hour: String,
+    val minute: String,
+    val second: String,
+    val millis: String
+)
+
 object ClickSchedule {
     const val MIN_INTERVAL_MS = 10L
     const val MAX_INTERVAL_MS = 3_600_000L
@@ -75,6 +82,35 @@ object ClickSchedule {
     }
 
     /**
+     * Parses separate numeric `HH`, `mm`, `ss`, and `SSS` fields into a [LocalTime].
+     * Empty `ss` or `SSS` defaults to `0`; `HH` and `mm` are required.
+     */
+    fun parseTargetTimeParts(
+        hourRaw: String,
+        minuteRaw: String,
+        secondRaw: String,
+        millisRaw: String
+    ): LocalTime? {
+        val hourStr = hourRaw.trim()
+        val minuteStr = minuteRaw.trim()
+        if (hourStr.isEmpty() || minuteStr.isEmpty()) return null
+
+        val secondStr = secondRaw.trim().ifEmpty { "0" }
+        val millisStr = millisRaw.trim().ifEmpty { "0" }
+
+        val hour = hourStr.toIntOrNull() ?: return null
+        val minute = minuteStr.toIntOrNull() ?: return null
+        val second = secondStr.toIntOrNull() ?: return null
+        val millis = millisStr.toIntOrNull() ?: return null
+
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..59 || millis !in 0..999) {
+            return null
+        }
+
+        return LocalTime.of(hour, minute, second, millis * 1_000_000)
+    }
+
+    /**
      * Resolves [targetTime] relative to [nowInternetEpochMs] in [zoneId].
      * If the target time today has already passed (or equals now), rolls forward to tomorrow.
      */
@@ -115,6 +151,23 @@ object ClickSchedule {
             .withSecond(0)
             .withNano(0)
         return suggestedZdt.toLocalTime().format(CLOCK_FORMATTER)
+    }
+
+    fun suggestDefaultTargetTimeParts(
+        nowInternetEpochMs: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): TargetTimeParts {
+        val suggestedTime = Instant.ofEpochMilli(nowInternetEpochMs + 60_000L)
+            .atZone(zoneId)
+            .withSecond(0)
+            .withNano(0)
+            .toLocalTime()
+        return TargetTimeParts(
+            hour = String.format(Locale.US, "%02d", suggestedTime.hour),
+            minute = String.format(Locale.US, "%02d", suggestedTime.minute),
+            second = "00",
+            millis = "000"
+        )
     }
 
     fun parseIntervalMs(raw: String): Long? {

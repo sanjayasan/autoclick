@@ -39,8 +39,15 @@
     <string name="overlay_sync_status_synced">Synced &#183; %1$s &#183; RTT %2$d ms</string>
     <string name="overlay_sync_status_error">Sync failed &#183; Tap Sync</string>
     <string name="overlay_target_time_label">Start time (HH:mm:ss.SSS)</string>
-    <string name="overlay_target_time_hint">12:00:00.000</string>
-    <string name="overlay_target_time_invalid">Format: HH:mm:ss.SSS</string>
+    <string name="overlay_target_hour_hint">00</string>
+    <string name="overlay_target_minute_hint">00</string>
+    <string name="overlay_target_second_hint">00</string>
+    <string name="overlay_target_millis_hint">000</string>
+    <string name="overlay_target_hour_description">Start hour</string>
+    <string name="overlay_target_minute_description">Start minute</string>
+    <string name="overlay_target_second_description">Start second</string>
+    <string name="overlay_target_millis_description">Start millisecond</string>
+    <string name="overlay_target_time_invalid">Enter valid HH : mm : ss . SSS</string>
     <string name="overlay_target_time_today">Today &#183; in %1$s (%2$s)</string>
     <string name="overlay_target_time_tomorrow">Passed today &#183; rolls to tomorrow (%1$s)</string>
     <string name="overlay_target_time_unsynced">Sync first to verify today vs. tomorrow (%1$s)</string>

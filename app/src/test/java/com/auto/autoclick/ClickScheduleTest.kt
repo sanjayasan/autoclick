@@ -116,6 +116,32 @@ class ClickScheduleTest {
         val suggested = ClickSchedule.suggestDefaultTargetTime(nowMs, utc)
         assertEquals("10:16:00.000", suggested)
         assertNotNull(ClickSchedule.parseTargetTime(suggested))
+
+        val parts = ClickSchedule.suggestDefaultTargetTimeParts(nowMs, utc)
+        assertEquals(TargetTimeParts("10", "16", "00", "000"), parts)
+    }
+
+    @Test
+    fun parseTargetTimeParts_parsesSeparateNumericFields() {
+        assertEquals(
+            LocalTime.of(9, 5, 3, 250_000_000),
+            ClickSchedule.parseTargetTimeParts("09", "05", "03", "250")
+        )
+        assertEquals(
+            LocalTime.of(9, 5, 0, 5_000_000),
+            ClickSchedule.parseTargetTimeParts("9", "5", "", "5")
+        )
+        assertEquals(
+            LocalTime.of(14, 30, 0, 0),
+            ClickSchedule.parseTargetTimeParts("14", "30", "", "")
+        )
+        assertNull(ClickSchedule.parseTargetTimeParts("", "30", "00", "000"))
+        assertNull(ClickSchedule.parseTargetTimeParts("14", "", "00", "000"))
+        assertNull(ClickSchedule.parseTargetTimeParts("24", "00", "00", "000"))
+        assertNull(ClickSchedule.parseTargetTimeParts("12", "60", "00", "000"))
+        assertNull(ClickSchedule.parseTargetTimeParts("12", "00", "60", "000"))
+        assertNull(ClickSchedule.parseTargetTimeParts("12", "00", "00", "1000"))
+        assertNull(ClickSchedule.parseTargetTimeParts("ab", "00", "00", "000"))
     }
 
     @Test
