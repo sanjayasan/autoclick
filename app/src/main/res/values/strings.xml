@@ -51,6 +51,8 @@
     <string name="overlay_target_time_today">Today &#183; in %1$s (%2$s)</string>
     <string name="overlay_target_time_tomorrow">Passed today &#183; rolls to tomorrow (%1$s)</string>
     <string name="overlay_target_time_unsynced">Sync first to verify today vs. tomorrow (%1$s)</string>
+    <string name="overlay_mode_single">Single</string>
+    <string name="overlay_mode_repeat">Repeat</string>
     <string name="overlay_interval_label">Interval (ms)</string>
     <string name="overlay_duration_label">Duration (ms)</string>
     <string name="overlay_set_target">Set Target</string>
@@ -68,8 +70,12 @@
     <string name="overlay_status_invalid_duration">Duration must be 1&#8211;86,400,000 ms.</string>
     <string name="overlay_status_armed_today">Armed &#183; %1$s %2$s (in %3$s)</string>
     <string name="overlay_status_armed_tomorrow">Armed &#183; Tomorrow %1$s %2$s (in %3$s)</string>
+    <string name="overlay_status_armed_single_today">Armed &#183; 1 tap &#183; %1$s %2$s (in %3$s)</string>
+    <string name="overlay_status_armed_single_tomorrow">Armed &#183; 1 tap &#183; Tomorrow %1$s %2$s (in %3$s)</string>
     <string name="overlay_status_running">Clicking&#8230; %1$d taps</string>
+    <string name="overlay_status_running_single">Clicking&#8230;</string>
     <string name="overlay_status_done">Done &#183; %1$d taps dispatched</string>
+    <string name="overlay_status_done_single">Done &#183; 1 tap dispatched</string>
     <string name="overlay_status_stopped">Stopped &#183; %1$d taps dispatched</string>
     <string name="overlay_status_interrupted">Interrupted &#183; %1$d taps dispatched</string>
     <string name="overlay_pill_idle">OFF</string>

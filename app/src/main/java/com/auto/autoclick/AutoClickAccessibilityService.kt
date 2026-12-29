@@ -28,6 +28,7 @@ import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textview.MaterialTextView
 import java.time.LocalTime
@@ -81,6 +82,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var targetRawX = 0f
     private var targetRawY = 0f
 
+    private var clickMode = ClickMode.REPEAT
+    private var activeRunMode = ClickMode.REPEAT
     private var runPhase = RunPhase.IDLE
     private var armedTarget: ResolvedTarget? = null
     private val runGeneration = AtomicInteger(0)
@@ -117,6 +120,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var targetSecondInput: EditText? = null
     private var targetMillisInput: EditText? = null
     private var targetTimeHelperText: MaterialTextView? = null
+    private var clickModeToggle: MaterialButtonToggleGroup? = null
+    private var modeSingleButton: MaterialButton? = null
+    private var modeRepeatButton: MaterialButton? = null
+    private var repeatOptionsRow: View? = null
     private var intervalInput: EditText? = null
     private var durationInput: EditText? = null
     private var targetCoordText: MaterialTextView? = null
@@ -215,6 +222,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
         updateTimezoneBadge()
         applyCollapsedState()
+        applyClickModeUi()
         updateSyncUi(ntpClient.state.value)
         updateTargetUi()
         updateRunUi()
@@ -289,6 +297,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         targetSecondInput = root.findViewById(R.id.targetSecondInput)
         targetMillisInput = root.findViewById(R.id.targetMillisInput)
         targetTimeHelperText = root.findViewById(R.id.targetTimeHelperText)
+        clickModeToggle = root.findViewById(R.id.clickModeToggle)
+        modeSingleButton = root.findViewById(R.id.modeSingleButton)
+        modeRepeatButton = root.findViewById(R.id.modeRepeatButton)
+        repeatOptionsRow = root.findViewById(R.id.repeatOptionsRow)
         intervalInput = root.findViewById(R.id.intervalInput)
         durationInput = root.findViewById(R.id.durationInput)
         targetCoordText = root.findViewById(R.id.targetCoordText)
@@ -319,6 +331,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         targetSecondInput = null
         targetMillisInput = null
         targetTimeHelperText = null
+        clickModeToggle = null
+        modeSingleButton = null
+        modeRepeatButton = null
+        repeatOptionsRow = null
         intervalInput = null
         durationInput = null
         targetCoordText = null
@@ -395,6 +411,21 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 startRun()
             } else {
                 stopRun(interrupted = false)
+            }
+        }
+
+        clickModeToggle?.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val selectedMode = if (checkedId == R.id.modeSingleButton) {
+                ClickMode.SINGLE
+            } else {
+                ClickMode.REPEAT
+            }
+            if (selectedMode != clickMode) {
+                clearInputFocusAndRestoreFlags()
+                clickMode = selectedMode
+                applyClickModeUi()
+                overlayView?.post { clampOverlayToScreen() }
             }
         }
 
@@ -1105,16 +1136,25 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return
         }
 
-        val intervalMs = ClickSchedule.parseIntervalMs(intervalInput?.text?.toString().orEmpty())
-        if (intervalMs == null) {
-            showStatusError(getString(R.string.overlay_status_invalid_interval))
-            return
-        }
-
-        val durationMs = ClickSchedule.parseDurationMs(durationInput?.text?.toString().orEmpty())
-        if (durationMs == null) {
-            showStatusError(getString(R.string.overlay_status_invalid_duration))
-            return
+        val mode = clickMode
+        var intervalMs = 0L
+        var durationMs = 0L
+        val strokeDurationMs = if (mode == ClickMode.SINGLE) {
+            ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS
+        } else {
+            val parsedInterval = ClickSchedule.parseIntervalMs(intervalInput?.text?.toString().orEmpty())
+            if (parsedInterval == null) {
+                showStatusError(getString(R.string.overlay_status_invalid_interval))
+                return
+            }
+            val parsedDuration = ClickSchedule.parseDurationMs(durationInput?.text?.toString().orEmpty())
+            if (parsedDuration == null) {
+                showStatusError(getString(R.string.overlay_status_invalid_duration))
+                return
+            }
+            intervalMs = parsedInterval
+            durationMs = parsedDuration
+            ClickSchedule.computeSafeStrokeDurationMs(parsedInterval)
         }
 
         val resolved = ClickSchedule.resolveTargetEpochMs(
@@ -1124,13 +1164,13 @@ class AutoClickAccessibilityService : AccessibilityService() {
         )
         val targetX = targetRawX
         val targetY = targetRawY
-        val strokeDurationMs = ClickSchedule.computeSafeStrokeDurationMs(intervalMs)
         val endEpochMs = resolved.targetEpochMs + durationMs
 
         // Ensure target marker never intercepts dispatched gestures.
         setCrosshairPassThrough(true)
         crosshairView?.mode = CrosshairView.Mode.RUNNING
 
+        activeRunMode = mode
         armedTarget = resolved
         val runToken = runGeneration.incrementAndGet()
         tapsDispatched.set(0)
@@ -1168,37 +1208,44 @@ class AutoClickAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Phase 3: dispatch taps anchored to targetEpochMs with no-overlap guard.
-                var nextTapMs = resolved.targetEpochMs
-                while (isActive) {
-                    val nowMs = ntpClient.currentInternetTimeMs() ?: break
-                    if (nowMs >= endEpochMs) {
-                        finishedNormally = true
-                        break
-                    }
-
-                    val waitMs = nextTapMs - nowMs
-                    if (waitMs > ClickSchedule.BUSY_WAIT_WINDOW_MS) {
-                        delay(minOf(waitMs - ClickSchedule.BUSY_WAIT_WINDOW_MS, WAIT_SLICE_MS))
-                        continue
-                    }
-                    if (waitMs > 0L) {
-                        continue
-                    }
-
+                // Phase 3: dispatch single tap or repeating taps anchored to targetEpochMs.
+                if (mode == ClickMode.SINGLE) {
                     if (dispatchTap(targetX, targetY, strokeDurationMs)) {
                         tapsDispatched.incrementAndGet()
                     }
+                    finishedNormally = true
+                } else {
+                    var nextTapMs = resolved.targetEpochMs
+                    while (isActive) {
+                        val nowMs = ntpClient.currentInternetTimeMs() ?: break
+                        if (nowMs >= endEpochMs) {
+                            finishedNormally = true
+                            break
+                        }
 
-                    nextTapMs += intervalMs
-                    val afterMs = ntpClient.currentInternetTimeMs() ?: break
-                    if (nextTapMs < afterMs) {
-                        val skipped = ((afterMs - nextTapMs) / intervalMs) + 1L
-                        nextTapMs += skipped * intervalMs
-                    }
-                    if (nextTapMs >= endEpochMs) {
-                        finishedNormally = true
-                        break
+                        val waitMs = nextTapMs - nowMs
+                        if (waitMs > ClickSchedule.BUSY_WAIT_WINDOW_MS) {
+                            delay(minOf(waitMs - ClickSchedule.BUSY_WAIT_WINDOW_MS, WAIT_SLICE_MS))
+                            continue
+                        }
+                        if (waitMs > 0L) {
+                            continue
+                        }
+
+                        if (dispatchTap(targetX, targetY, strokeDurationMs)) {
+                            tapsDispatched.incrementAndGet()
+                        }
+
+                        nextTapMs += intervalMs
+                        val afterMs = ntpClient.currentInternetTimeMs() ?: break
+                        if (nextTapMs < afterMs) {
+                            val skipped = ((afterMs - nextTapMs) / intervalMs) + 1L
+                            nextTapMs += skipped * intervalMs
+                        }
+                        if (nextTapMs >= endEpochMs) {
+                            finishedNormally = true
+                            break
+                        }
                     }
                 }
             } catch (_: CancellationException) {
@@ -1260,7 +1307,11 @@ class AutoClickAccessibilityService : AccessibilityService() {
             crosshairView?.mode = CrosshairView.Mode.LOCKED
             setCrosshairPassThrough(true)
         }
-        lastStatusMessage = getString(R.string.overlay_status_done, totalTaps)
+        lastStatusMessage = if (activeRunMode == ClickMode.SINGLE && totalTaps == 1) {
+            getString(R.string.overlay_status_done_single)
+        } else {
+            getString(R.string.overlay_status_done, totalTaps)
+        }
         lastStatusIsError = false
         updateRunUi()
         updateSyncUi(ntpClient.state.value)
@@ -1317,15 +1368,29 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 } else {
                     "--:--.-"
                 }
-                statusView.text = if (target.isNextDay) {
-                    getString(
+                statusView.text = when {
+                    activeRunMode == ClickMode.SINGLE && target.isNextDay -> getString(
+                        R.string.overlay_status_armed_single_tomorrow,
+                        target.formattedTarget,
+                        target.zoneLabel,
+                        remaining
+                    )
+
+                    activeRunMode == ClickMode.SINGLE -> getString(
+                        R.string.overlay_status_armed_single_today,
+                        target.formattedTarget,
+                        target.zoneLabel,
+                        remaining
+                    )
+
+                    target.isNextDay -> getString(
                         R.string.overlay_status_armed_tomorrow,
                         target.formattedTarget,
                         target.zoneLabel,
                         remaining
                     )
-                } else {
-                    getString(
+
+                    else -> getString(
                         R.string.overlay_status_armed_today,
                         target.formattedTarget,
                         target.zoneLabel,
@@ -1337,7 +1402,11 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
 
             RunPhase.RUNNING -> {
-                statusView.text = getString(R.string.overlay_status_running, tapsDispatched.get())
+                statusView.text = if (activeRunMode == ClickMode.SINGLE) {
+                    getString(R.string.overlay_status_running_single)
+                } else {
+                    getString(R.string.overlay_status_running, tapsDispatched.get())
+                }
                 statusView.setTextColor(COLOR_GREEN)
                 statusView.visibility = View.VISIBLE
             }
@@ -1361,9 +1430,25 @@ class AutoClickAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun applyClickModeUi() {
+        val checkedId = if (clickMode == ClickMode.SINGLE) {
+            R.id.modeSingleButton
+        } else {
+            R.id.modeRepeatButton
+        }
+        clickModeToggle?.let { toggle ->
+            if (toggle.checkedButtonId != checkedId) {
+                toggle.check(checkedId)
+            }
+        }
+        repeatOptionsRow?.visibility = if (clickMode == ClickMode.SINGLE) View.GONE else View.VISIBLE
+    }
+
     private fun updateRunUi() {
         val isIdle = runPhase == RunPhase.IDLE
         allInputs().forEach { it.isEnabled = isIdle }
+        modeSingleButton?.isEnabled = isIdle
+        modeRepeatButton?.isEnabled = isIdle
         setTargetButton?.isEnabled = isIdle
         syncButton?.isEnabled = runPhase != RunPhase.RUNNING &&
             ntpClient.state.value.status != NtpSyncStatus.SYNCING

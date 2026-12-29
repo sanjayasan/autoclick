@@ -8,6 +8,11 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+enum class ClickMode {
+    SINGLE,
+    REPEAT
+}
+
 data class ResolvedTarget(
     val targetEpochMs: Long,
     val isNextDay: Boolean,
@@ -31,6 +36,7 @@ object ClickSchedule {
     const val MAX_DURATION_MS = 86_400_000L
     const val MIN_STROKE_DURATION_MS = 1L
     const val MAX_STROKE_DURATION_MS = 35L
+    const val SINGLE_TAP_STROKE_DURATION_MS = 35L
     const val DEFAULT_INTERVAL_MS = 100L
     const val DEFAULT_DURATION_MS = 5_000L
     const val BUSY_WAIT_WINDOW_MS = 20L
