@@ -6,7 +6,9 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -27,6 +29,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.ScrollView
 import android.widget.Toast
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.view.ViewCompat
@@ -63,22 +66,48 @@ class AutoClickAccessibilityService : AccessibilityService() {
         LOCKED
     }
 
+    private enum class TargetSlot(val label: String?) {
+        SINGLE(null),
+        T1("1"),
+        T2("2"),
+        T3("3")
+    }
+
+    private class TargetMarkerState(
+        val slot: TargetSlot,
+        var view: CrosshairView? = null,
+        var params: WindowManager.LayoutParams? = null,
+        var state: TargetState = TargetState.NONE,
+        var hasCoordinates: Boolean = false,
+        var rawX: Float = 0f,
+        var rawY: Float = 0f
+    )
+
     private enum class RunPhase {
         IDLE,
         ARMED,
         RUNNING
     }
 
+    private sealed class SplitOutcome {
+        data class Completed(val totalTaps: Int) : SplitOutcome()
+        data class TimedOut(val watchText: String) : SplitOutcome()
+    }
+
     private var windowManager: WindowManager? = null
     private var serviceScope: CoroutineScope? = null
     private val ntpClient = NtpTimeClient()
     private val networkProbe = NetworkProbe()
+    private val prefs: SharedPreferences by lazy {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+    }
 
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var isOverlayFocusable = false
     private var isCollapsed = false
     private var isToolsExpanded = false
+    private var restoreExpandedAfterPlacement = false
     private var pendingFocusClear: Runnable? = null
     private var copyFeedbackReset: Runnable? = null
     private var lastAccessibilityEventMs = 0L
@@ -88,16 +117,23 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var isProbing = false
     private var baseTargetTime: LocalTime? = null
     private var isUpdatingTimeFieldsProgrammatically = false
+    private var isLoadingPrefs = false
 
-    private var crosshairView: CrosshairView? = null
-    private var crosshairParams: WindowManager.LayoutParams? = null
-    private var targetState = TargetState.NONE
-    private var hasTargetCoordinates = false
-    private var targetRawX = 0f
-    private var targetRawY = 0f
+    private val targetMarkers = mapOf(
+        TargetSlot.SINGLE to TargetMarkerState(TargetSlot.SINGLE),
+        TargetSlot.T1 to TargetMarkerState(TargetSlot.T1),
+        TargetSlot.T2 to TargetMarkerState(TargetSlot.T2),
+        TargetSlot.T3 to TargetMarkerState(TargetSlot.T3)
+    )
+    private var activeEditingSlot: TargetSlot? = null
+    private var lastSplitInspectedSlot: TargetSlot = TargetSlot.T1
+    private var splitPinsVisible = true
 
     private var clickMode = ClickMode.REPEAT
     private var activeRunMode = ClickMode.REPEAT
+    private var splitT2ToT3Mode = T2ToT3Mode.WAIT_TEXT
+    private var activeSplitConfig: SplitConfig? = null
+    private var splitStage = SplitStage.NONE
     private var runPhase = RunPhase.IDLE
     private var armedTarget: ResolvedTarget? = null
     private val runGeneration = AtomicInteger(0)
@@ -125,6 +161,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var overlayHeader: View? = null
     private var overlayCollapseButton: ImageButton? = null
     private var overlayCloseButton: ImageButton? = null
+    private var overlayBodyScroll: MaxHeightScrollView? = null
     private var clockReadoutText: MaterialTextView? = null
     private var syncStatusDot: View? = null
     private var syncStatusText: MaterialTextView? = null
@@ -135,25 +172,59 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var targetSecondInput: EditText? = null
     private var targetMillisInput: EditText? = null
     private var targetTimeHelperText: MaterialTextView? = null
+
     private var clickModeToggle: MaterialButtonToggleGroup? = null
     private var modeSingleButton: MaterialButton? = null
     private var modeRepeatButton: MaterialButton? = null
+    private var modeSplitButton: MaterialButton? = null
+
     private var repeatOptionsRow: View? = null
     private var intervalInput: EditText? = null
     private var durationInput: EditText? = null
+
+    private var singleTargetRow: View? = null
     private var targetCoordText: MaterialTextView? = null
     private var setTargetButton: MaterialButton? = null
+
+    private var splitOptionsContainer: View? = null
+    private var splitPinsToggleButton: MaterialButton? = null
+    private var splitT1CoordText: MaterialTextView? = null
+    private var splitT1SetButton: MaterialButton? = null
+    private var splitT2CoordText: MaterialTextView? = null
+    private var splitT2SetButton: MaterialButton? = null
+    private var splitT3CoordText: MaterialTextView? = null
+    private var splitT3SetButton: MaterialButton? = null
+    private var splitT1CountInput: EditText? = null
+    private var splitT1IntervalInput: EditText? = null
+    private var splitHandoffInput: EditText? = null
+    private var splitT2T3Toggle: MaterialButtonToggleGroup? = null
+    private var splitModeWaitTextButton: MaterialButton? = null
+    private var splitModeFixedDelayButton: MaterialButton? = null
+    private var splitWaitTextGroup: View? = null
+    private var splitWaitTextInput: EditText? = null
+    private var splitPostDetectInput: EditText? = null
+    private var splitTimeoutInput: EditText? = null
+    private var splitFixedDelayGroup: View? = null
+    private var splitFixedDelayInput: EditText? = null
+
     private var toolsToggleRow: View? = null
     private var toolsToggleText: MaterialTextView? = null
     private var toolsDrawer: View? = null
     private var inspectTargetButton: MaterialButton? = null
     private var copyInspectorButton: MaterialButton? = null
+    private var inspectorScrollView: ScrollView? = null
     private var inspectorReadoutText: MaterialTextView? = null
     private var probeUrlInput: EditText? = null
     private var probeButton: MaterialButton? = null
     private var probeReadoutText: MaterialTextView? = null
-    private var probeApplyStatusText: MaterialTextView? = null
+    private var probeBaseLeadInput: EditText? = null
     private var applyLeadButton: MaterialButton? = null
+    private var leadChip450: MaterialButton? = null
+    private var leadChip500: MaterialButton? = null
+    private var leadChip525: MaterialButton? = null
+    private var leadChip550: MaterialButton? = null
+    private var probeApplyStatusText: MaterialTextView? = null
+
     private var runStatusText: MaterialTextView? = null
     private var startStopButton: MaterialButton? = null
 
@@ -166,6 +237,14 @@ class AutoClickAccessibilityService : AccessibilityService() {
         _isServiceConnected.value = true
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlayView?.post {
+            updateScrollMaxHeight()
+            clampOverlayToScreen()
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val nowMs = SystemClock.elapsedRealtime()
@@ -173,7 +252,6 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return
         }
         lastAccessibilityEventMs = nowMs
-        // Lightweight throttle hook for window state/content events; node inspection runs on demand.
     }
 
     override fun onInterrupt() {
@@ -236,6 +314,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         }
 
         bindOverlayViews(view)
+        loadPersistedSettingsIntoViews()
         installOverlayInteractions(view, wm, params)
 
         val added = runCatching {
@@ -252,6 +331,9 @@ class AutoClickAccessibilityService : AccessibilityService() {
         isOverlayFocusable = false
         isCollapsed = false
         isToolsExpanded = false
+        restoreExpandedAfterPlacement = false
+        splitPinsVisible = true
+        splitStage = SplitStage.NONE
         lastInspectorReadout = null
         lastProbeResult = null
         isProbing = false
@@ -259,10 +341,12 @@ class AutoClickAccessibilityService : AccessibilityService() {
         lastHelperRefreshSecond = Long.MIN_VALUE
         _isOverlayVisible.value = true
 
+        updateScrollMaxHeight()
         updateTimezoneBadge()
         applyCollapsedState()
         applyToolsExpandedState()
         applyClickModeUi()
+        applySplitT2T3ModeUi()
         updateSyncUi(ntpClient.state.value)
         updateTargetUi()
         updateRunUi()
@@ -287,7 +371,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
             triggerSync()
         }
 
-        view.post { clampOverlayToScreen() }
+        view.post {
+            updateScrollMaxHeight()
+            clampOverlayToScreen()
+        }
         return true
     }
 
@@ -303,12 +390,13 @@ class AutoClickAccessibilityService : AccessibilityService() {
         probeJob = null
         isProbing = false
         baseTargetTime = null
+        restoreExpandedAfterPlacement = false
         pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
         pendingFocusClear = null
         copyFeedbackReset?.let { mainHandler.removeCallbacks(it) }
         copyFeedbackReset = null
 
-        removeCrosshair()
+        removeAllCrosshairs()
 
         val view = overlayView
         val wm = windowManager
@@ -334,6 +422,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         overlayHeader = root.findViewById(R.id.overlayHeader)
         overlayCollapseButton = root.findViewById(R.id.overlayCollapseButton)
         overlayCloseButton = root.findViewById(R.id.overlayCloseButton)
+        overlayBodyScroll = root.findViewById(R.id.overlayBodyScroll)
         clockReadoutText = root.findViewById(R.id.clockReadoutText)
         syncStatusDot = root.findViewById(R.id.syncStatusDot)
         syncStatusText = root.findViewById(R.id.syncStatusText)
@@ -344,25 +433,59 @@ class AutoClickAccessibilityService : AccessibilityService() {
         targetSecondInput = root.findViewById(R.id.targetSecondInput)
         targetMillisInput = root.findViewById(R.id.targetMillisInput)
         targetTimeHelperText = root.findViewById(R.id.targetTimeHelperText)
+
         clickModeToggle = root.findViewById(R.id.clickModeToggle)
         modeSingleButton = root.findViewById(R.id.modeSingleButton)
         modeRepeatButton = root.findViewById(R.id.modeRepeatButton)
+        modeSplitButton = root.findViewById(R.id.modeSplitButton)
+
         repeatOptionsRow = root.findViewById(R.id.repeatOptionsRow)
         intervalInput = root.findViewById(R.id.intervalInput)
         durationInput = root.findViewById(R.id.durationInput)
+
+        singleTargetRow = root.findViewById(R.id.singleTargetRow)
         targetCoordText = root.findViewById(R.id.targetCoordText)
         setTargetButton = root.findViewById(R.id.setTargetButton)
+
+        splitOptionsContainer = root.findViewById(R.id.splitOptionsContainer)
+        splitPinsToggleButton = root.findViewById(R.id.splitPinsToggleButton)
+        splitT1CoordText = root.findViewById(R.id.splitT1CoordText)
+        splitT1SetButton = root.findViewById(R.id.splitT1SetButton)
+        splitT2CoordText = root.findViewById(R.id.splitT2CoordText)
+        splitT2SetButton = root.findViewById(R.id.splitT2SetButton)
+        splitT3CoordText = root.findViewById(R.id.splitT3CoordText)
+        splitT3SetButton = root.findViewById(R.id.splitT3SetButton)
+        splitT1CountInput = root.findViewById(R.id.splitT1CountInput)
+        splitT1IntervalInput = root.findViewById(R.id.splitT1IntervalInput)
+        splitHandoffInput = root.findViewById(R.id.splitHandoffInput)
+        splitT2T3Toggle = root.findViewById(R.id.splitT2T3Toggle)
+        splitModeWaitTextButton = root.findViewById(R.id.splitModeWaitTextButton)
+        splitModeFixedDelayButton = root.findViewById(R.id.splitModeFixedDelayButton)
+        splitWaitTextGroup = root.findViewById(R.id.splitWaitTextGroup)
+        splitWaitTextInput = root.findViewById(R.id.splitWaitTextInput)
+        splitPostDetectInput = root.findViewById(R.id.splitPostDetectInput)
+        splitTimeoutInput = root.findViewById(R.id.splitTimeoutInput)
+        splitFixedDelayGroup = root.findViewById(R.id.splitFixedDelayGroup)
+        splitFixedDelayInput = root.findViewById(R.id.splitFixedDelayInput)
+
         toolsToggleRow = root.findViewById(R.id.toolsToggleRow)
         toolsToggleText = root.findViewById(R.id.toolsToggleText)
         toolsDrawer = root.findViewById(R.id.toolsDrawer)
         inspectTargetButton = root.findViewById(R.id.inspectTargetButton)
         copyInspectorButton = root.findViewById(R.id.copyInspectorButton)
+        inspectorScrollView = root.findViewById(R.id.inspectorScrollView)
         inspectorReadoutText = root.findViewById(R.id.inspectorReadoutText)
         probeUrlInput = root.findViewById(R.id.probeUrlInput)
         probeButton = root.findViewById(R.id.probeButton)
         probeReadoutText = root.findViewById(R.id.probeReadoutText)
-        probeApplyStatusText = root.findViewById(R.id.probeApplyStatusText)
+        probeBaseLeadInput = root.findViewById(R.id.probeBaseLeadInput)
         applyLeadButton = root.findViewById(R.id.applyLeadButton)
+        leadChip450 = root.findViewById(R.id.leadChip450)
+        leadChip500 = root.findViewById(R.id.leadChip500)
+        leadChip525 = root.findViewById(R.id.leadChip525)
+        leadChip550 = root.findViewById(R.id.leadChip550)
+        probeApplyStatusText = root.findViewById(R.id.probeApplyStatusText)
+
         runStatusText = root.findViewById(R.id.runStatusText)
         startStopButton = root.findViewById(R.id.startStopButton)
     }
@@ -379,6 +502,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         overlayHeader = null
         overlayCollapseButton = null
         overlayCloseButton = null
+        overlayBodyScroll = null
         clockReadoutText = null
         syncStatusDot = null
         syncStatusText = null
@@ -389,27 +513,101 @@ class AutoClickAccessibilityService : AccessibilityService() {
         targetSecondInput = null
         targetMillisInput = null
         targetTimeHelperText = null
+
         clickModeToggle = null
         modeSingleButton = null
         modeRepeatButton = null
+        modeSplitButton = null
+
         repeatOptionsRow = null
         intervalInput = null
         durationInput = null
+
+        singleTargetRow = null
         targetCoordText = null
         setTargetButton = null
+
+        splitOptionsContainer = null
+        splitPinsToggleButton = null
+        splitT1CoordText = null
+        splitT1SetButton = null
+        splitT2CoordText = null
+        splitT2SetButton = null
+        splitT3CoordText = null
+        splitT3SetButton = null
+        splitT1CountInput = null
+        splitT1IntervalInput = null
+        splitHandoffInput = null
+        splitT2T3Toggle = null
+        splitModeWaitTextButton = null
+        splitModeFixedDelayButton = null
+        splitWaitTextGroup = null
+        splitWaitTextInput = null
+        splitPostDetectInput = null
+        splitTimeoutInput = null
+        splitFixedDelayGroup = null
+        splitFixedDelayInput = null
+
         toolsToggleRow = null
         toolsToggleText = null
         toolsDrawer = null
         inspectTargetButton = null
         copyInspectorButton = null
+        inspectorScrollView = null
         inspectorReadoutText = null
         probeUrlInput = null
         probeButton = null
         probeReadoutText = null
-        probeApplyStatusText = null
+        probeBaseLeadInput = null
         applyLeadButton = null
+        leadChip450 = null
+        leadChip500 = null
+        leadChip525 = null
+        leadChip550 = null
+        probeApplyStatusText = null
+
         runStatusText = null
         startStopButton = null
+    }
+
+    private fun loadPersistedSettingsIntoViews() {
+        isLoadingPrefs = true
+        try {
+            val savedBaseMs = prefs.getLong(KEY_PROBE_BASE_MS, NetworkProbe.DEFAULT_BASE_LEAD_MS)
+                .coerceIn(NetworkProbe.MIN_BASE_LEAD_MS, NetworkProbe.MAX_BASE_LEAD_MS)
+            probeBaseLeadInput?.setText(savedBaseMs.toString())
+
+            val t1Count = prefs.getInt(KEY_SPLIT_T1_COUNT, SplitConfig.DEFAULT_T1_TAP_COUNT)
+                .coerceIn(SplitConfig.MIN_T1_TAP_COUNT, SplitConfig.MAX_T1_TAP_COUNT)
+            val t1Interval = prefs.getLong(KEY_SPLIT_T1_INTERVAL_MS, SplitConfig.DEFAULT_T1_INTERVAL_MS)
+                .coerceIn(SplitConfig.MIN_T1_INTERVAL_MS, SplitConfig.MAX_T1_INTERVAL_MS)
+            val handoffMs = prefs.getLong(KEY_SPLIT_HANDOFF_MS, SplitConfig.DEFAULT_HANDOFF_DELAY_MS)
+                .coerceIn(SplitConfig.MIN_HANDOFF_DELAY_MS, SplitConfig.MAX_HANDOFF_DELAY_MS)
+            val modeName = prefs.getString(KEY_SPLIT_T2_T3_MODE, T2ToT3Mode.WAIT_TEXT.name)
+            splitT2ToT3Mode = if (modeName == T2ToT3Mode.FIXED_DELAY.name) {
+                T2ToT3Mode.FIXED_DELAY
+            } else {
+                T2ToT3Mode.WAIT_TEXT
+            }
+            val waitText = prefs.getString(KEY_SPLIT_WAIT_TEXT, SplitConfig.DEFAULT_WAIT_TEXT)
+                ?: SplitConfig.DEFAULT_WAIT_TEXT
+            val postDetectMs = prefs.getLong(KEY_SPLIT_POST_DETECT_MS, SplitConfig.DEFAULT_POST_DETECT_DELAY_MS)
+                .coerceIn(SplitConfig.MIN_POST_DETECT_DELAY_MS, SplitConfig.MAX_POST_DETECT_DELAY_MS)
+            val timeoutMs = prefs.getLong(KEY_SPLIT_TIMEOUT_MS, SplitConfig.DEFAULT_WAIT_TIMEOUT_MS)
+                .coerceIn(SplitConfig.MIN_WAIT_TIMEOUT_MS, SplitConfig.MAX_WAIT_TIMEOUT_MS)
+            val fixedDelayMs = prefs.getLong(KEY_SPLIT_FIXED_DELAY_MS, SplitConfig.DEFAULT_FIXED_DELAY_MS)
+                .coerceIn(SplitConfig.MIN_FIXED_DELAY_MS, SplitConfig.MAX_FIXED_DELAY_MS)
+
+            splitT1CountInput?.setText(t1Count.toString())
+            splitT1IntervalInput?.setText(t1Interval.toString())
+            splitHandoffInput?.setText(handoffMs.toString())
+            splitWaitTextInput?.setText(waitText)
+            splitPostDetectInput?.setText(postDetectMs.toString())
+            splitTimeoutInput?.setText(timeoutMs.toString())
+            splitFixedDelayInput?.setText(fixedDelayMs.toString())
+        } finally {
+            isLoadingPrefs = false
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -423,6 +621,18 @@ class AutoClickAccessibilityService : AccessibilityService() {
         root.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_OUTSIDE && isOverlayFocusable) {
                 clearInputFocusAndRestoreFlags()
+            }
+            false
+        }
+
+        // Allow inner Node Inspector ScrollView to scroll smoothly inside outer MaxHeightScrollView.
+        inspectorScrollView?.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
             }
             false
         }
@@ -444,10 +654,15 @@ class AutoClickAccessibilityService : AccessibilityService() {
         }
 
         collapsedActionButton?.setOnClickListener {
-            if (runPhase == RunPhase.IDLE) {
-                startRun()
-            } else {
+            if (runPhase != RunPhase.IDLE) {
                 stopRun(interrupted = false)
+            } else {
+                val editing = activeEditingSlot
+                if (editing != null) {
+                    lockMarker(editing, restorePanel = true)
+                } else {
+                    startRun()
+                }
             }
         }
 
@@ -468,10 +683,32 @@ class AutoClickAccessibilityService : AccessibilityService() {
         setTargetButton?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
             if (runPhase != RunPhase.IDLE) return@setOnClickListener
-            when (targetState) {
-                TargetState.EDITING -> lockCrosshair()
-                TargetState.NONE, TargetState.LOCKED -> showOrEditCrosshair()
-            }
+            toggleMarkerPlacement(TargetSlot.SINGLE)
+        }
+
+        splitT1SetButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            if (runPhase != RunPhase.IDLE) return@setOnClickListener
+            toggleMarkerPlacement(TargetSlot.T1)
+        }
+
+        splitT2SetButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            if (runPhase != RunPhase.IDLE) return@setOnClickListener
+            toggleMarkerPlacement(TargetSlot.T2)
+        }
+
+        splitT3SetButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            if (runPhase != RunPhase.IDLE) return@setOnClickListener
+            toggleMarkerPlacement(TargetSlot.T3)
+        }
+
+        splitPinsToggleButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            splitPinsVisible = !splitPinsVisible
+            updateMarkerVisibilities()
+            updateTargetUi()
         }
 
         toolsToggleRow?.setOnClickListener {
@@ -499,6 +736,23 @@ class AutoClickAccessibilityService : AccessibilityService() {
             applyProbeLeadTime()
         }
 
+        leadChip450?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            applyLeadTimeMs(450L)
+        }
+        leadChip500?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            applyLeadTimeMs(500L)
+        }
+        leadChip525?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            applyLeadTimeMs(525L)
+        }
+        leadChip550?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            applyLeadTimeMs(550L)
+        }
+
         startStopButton?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
             if (runPhase == RunPhase.IDLE) {
@@ -510,15 +764,43 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
         clickModeToggle?.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
-            val selectedMode = if (checkedId == R.id.modeSingleButton) {
-                ClickMode.SINGLE
-            } else {
-                ClickMode.REPEAT
+            val selectedMode = when (checkedId) {
+                R.id.modeSingleButton -> ClickMode.SINGLE
+                R.id.modeSplitButton -> ClickMode.SPLIT
+                else -> ClickMode.REPEAT
             }
             if (selectedMode != clickMode) {
                 clearInputFocusAndRestoreFlags()
+                activeEditingSlot?.let { lockMarker(it, restorePanel = false) }
+                if (runPhase == RunPhase.IDLE) {
+                    splitStage = SplitStage.NONE
+                }
                 clickMode = selectedMode
                 applyClickModeUi()
+                updateMarkerVisibilities()
+                updateTargetUi()
+                updateRunUi()
+                overlayView?.post {
+                    updateScrollMaxHeight()
+                    clampOverlayToScreen()
+                }
+            }
+        }
+
+        splitT2T3Toggle?.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val selected = if (checkedId == R.id.splitModeFixedDelayButton) {
+                T2ToT3Mode.FIXED_DELAY
+            } else {
+                T2ToT3Mode.WAIT_TEXT
+            }
+            if (selected != splitT2ToT3Mode) {
+                clearInputFocusAndRestoreFlags()
+                splitT2ToT3Mode = selected
+                if (!isLoadingPrefs) {
+                    prefs.edit().putString(KEY_SPLIT_T2_T3_MODE, selected.name).apply()
+                }
+                applySplitT2T3ModeUi()
                 overlayView?.post { clampOverlayToScreen() }
             }
         }
@@ -551,9 +833,103 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 updateTargetTimeHelper(force = true)
             }
         }
+
         intervalInput?.let { installInputFocusHandling(it) }
         durationInput?.let { installInputFocusHandling(it) }
         probeUrlInput?.let { installInputFocusHandling(it) }
+
+        probeBaseLeadInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val baseMs = NetworkProbe.parseBaseLeadMs(editable?.toString().orEmpty()) ?: return@doAfterTextChanged
+                prefs.edit().putLong(KEY_PROBE_BASE_MS, baseMs).apply()
+                lastProbeResult?.let { current ->
+                    val updated = current.withBaseMs(baseMs)
+                    lastProbeResult = updated
+                    probeReadoutText?.text = updated.formatSummary()
+                }
+            }
+        }
+
+        splitT1CountInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val count = ClickSchedule.parseT1TapCount(editable?.toString().orEmpty()) ?: return@doAfterTextChanged
+                prefs.edit().putInt(KEY_SPLIT_T1_COUNT, count).apply()
+            }
+        }
+        splitT1IntervalInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val ms = ClickSchedule.parseBoundedLong(
+                    editable?.toString().orEmpty(),
+                    SplitConfig.MIN_T1_INTERVAL_MS,
+                    SplitConfig.MAX_T1_INTERVAL_MS
+                ) ?: return@doAfterTextChanged
+                prefs.edit().putLong(KEY_SPLIT_T1_INTERVAL_MS, ms).apply()
+            }
+        }
+        splitHandoffInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val ms = ClickSchedule.parseBoundedLong(
+                    editable?.toString().orEmpty(),
+                    SplitConfig.MIN_HANDOFF_DELAY_MS,
+                    SplitConfig.MAX_HANDOFF_DELAY_MS
+                ) ?: return@doAfterTextChanged
+                prefs.edit().putLong(KEY_SPLIT_HANDOFF_MS, ms).apply()
+            }
+        }
+        splitWaitTextInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val text = editable?.toString().orEmpty().trim()
+                if (text.isNotEmpty()) {
+                    prefs.edit().putString(KEY_SPLIT_WAIT_TEXT, text).apply()
+                }
+            }
+        }
+        splitPostDetectInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val ms = ClickSchedule.parseBoundedLong(
+                    editable?.toString().orEmpty(),
+                    SplitConfig.MIN_POST_DETECT_DELAY_MS,
+                    SplitConfig.MAX_POST_DETECT_DELAY_MS
+                ) ?: return@doAfterTextChanged
+                prefs.edit().putLong(KEY_SPLIT_POST_DETECT_MS, ms).apply()
+            }
+        }
+        splitTimeoutInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val ms = ClickSchedule.parseBoundedLong(
+                    editable?.toString().orEmpty(),
+                    SplitConfig.MIN_WAIT_TIMEOUT_MS,
+                    SplitConfig.MAX_WAIT_TIMEOUT_MS
+                ) ?: return@doAfterTextChanged
+                prefs.edit().putLong(KEY_SPLIT_TIMEOUT_MS, ms).apply()
+            }
+        }
+        splitFixedDelayInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val ms = ClickSchedule.parseBoundedLong(
+                    editable?.toString().orEmpty(),
+                    SplitConfig.MIN_FIXED_DELAY_MS,
+                    SplitConfig.MAX_FIXED_DELAY_MS
+                ) ?: return@doAfterTextChanged
+                prefs.edit().putLong(KEY_SPLIT_FIXED_DELAY_MS, ms).apply()
+            }
+        }
     }
 
     private fun allInputs(): List<EditText> = listOfNotNull(
@@ -563,7 +939,15 @@ class AutoClickAccessibilityService : AccessibilityService() {
         targetMillisInput,
         intervalInput,
         durationInput,
-        probeUrlInput
+        splitT1CountInput,
+        splitT1IntervalInput,
+        splitHandoffInput,
+        splitWaitTextInput,
+        splitPostDetectInput,
+        splitTimeoutInput,
+        splitFixedDelayInput,
+        probeUrlInput,
+        probeBaseLeadInput
     )
 
     private fun parseTargetTimeFromFields(): LocalTime? {
@@ -781,6 +1165,16 @@ class AutoClickAccessibilityService : AccessibilityService() {
         expandedContainer?.visibility = if (isCollapsed) View.GONE else View.VISIBLE
     }
 
+    private fun updateScrollMaxHeight() {
+        val scroll = overlayBodyScroll ?: return
+        val screenH = getRealScreenSize().second
+        if (screenH <= 0) return
+        // Cap total panel around ~40% of current display height so it stays inside one split-screen pane.
+        val maxTotalPx = (screenH * OVERLAY_MAX_HEIGHT_RATIO).roundToInt()
+        val chromePx = dpToPx(PANEL_CHROME_RESERVE_DP)
+        scroll.maxHeightPx = (maxTotalPx - chromePx).coerceAtLeast(dpToPx(MIN_SCROLL_HEIGHT_DP))
+    }
+
     private fun clampOverlayToScreen() {
         val view = overlayView ?: return
         val params = overlayParams ?: return
@@ -862,32 +1256,62 @@ class AutoClickAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---- Crosshair target marker ----
+    // ---- Crosshair target markers (Single + Split T1/T2/T3) ----
+
+    private fun toggleMarkerPlacement(slot: TargetSlot) {
+        val marker = targetMarkers[slot] ?: return
+        if (marker.state == TargetState.EDITING) {
+            lockMarker(slot, restorePanel = true)
+        } else {
+            showOrEditMarker(slot)
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun showOrEditCrosshair() {
+    private fun showOrEditMarker(slot: TargetSlot) {
         val wm = windowManager ?: return
+        val marker = targetMarkers[slot] ?: return
+
+        // If another marker is currently being edited, lock it first without reopening the panel yet.
+        val previousEditing = activeEditingSlot
+        if (previousEditing != null && previousEditing != slot) {
+            lockMarker(previousEditing, restorePanel = false)
+        } else if (previousEditing == null) {
+            restoreExpandedAfterPlacement = !isCollapsed
+        }
+
         val sizePx = dpToPx(CROSSHAIR_SIZE_DP)
         val halfSize = sizePx / 2
         val (screenW, screenH) = getRealScreenSize()
 
-        val initialCenterX = if (hasTargetCoordinates) targetRawX else (screenW / 2f)
-        val initialCenterY = if (hasTargetCoordinates) targetRawY else (screenH / 2f)
+        val defaultYOffset = when (slot) {
+            TargetSlot.SINGLE -> 0f
+            TargetSlot.T1 -> -dpToPx(64).toFloat()
+            TargetSlot.T2 -> 0f
+            TargetSlot.T3 -> dpToPx(64).toFloat()
+        }
+        val initialCenterX = if (marker.hasCoordinates) marker.rawX else (screenW / 2f)
+        val initialCenterY = if (marker.hasCoordinates) marker.rawY else ((screenH / 2f) + defaultYOffset)
         val targetX = (initialCenterX - halfSize).roundToInt()
             .coerceIn(-halfSize, (screenW - halfSize).coerceAtLeast(-halfSize))
         val targetY = (initialCenterY - halfSize).roundToInt()
             .coerceIn(-halfSize, (screenH - halfSize).coerceAtLeast(-halfSize))
 
-        val existingView = crosshairView
-        val existingParams = crosshairParams
+        val existingView = marker.view
+        val existingParams = marker.params
         if (existingView != null && existingParams != null) {
             existingParams.flags = CROSSHAIR_EDITING_FLAGS
             existingParams.x = targetX
             existingParams.y = targetY
+            existingView.label = slot.label
             existingView.mode = CrosshairView.Mode.EDITING
+            existingView.visibility = View.VISIBLE
             runCatching { wm.updateViewLayout(existingView, existingParams) }
         } else {
-            val view = CrosshairView(this)
+            val view = CrosshairView(this).apply {
+                label = slot.label
+                mode = CrosshairView.Mode.EDITING
+            }
             val params = WindowManager.LayoutParams(
                 sizePx,
                 sizePx,
@@ -906,28 +1330,37 @@ class AutoClickAccessibilityService : AccessibilityService() {
                         WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
             }
-            installCrosshairTouchListener(view, wm, params)
+            installCrosshairTouchListener(marker, view, wm, params)
             val added = runCatching { wm.addView(view, params) }.isSuccess
             if (!added) return
-            crosshairView = view
-            crosshairParams = params
-            view.mode = CrosshairView.Mode.EDITING
+            marker.view = view
+            marker.params = params
         }
 
-        targetState = TargetState.EDITING
-        hasTargetCoordinates = true
-        targetRawX = initialCenterX.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
-        targetRawY = initialCenterY.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
-        updateTargetUi()
+        marker.state = TargetState.EDITING
+        marker.hasCoordinates = true
+        marker.rawX = initialCenterX.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
+        marker.rawY = initialCenterY.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
+        activeEditingSlot = slot
+        if (slot != TargetSlot.SINGLE) {
+            lastSplitInspectedSlot = slot
+        }
 
-        crosshairView?.post {
-            syncCrosshairCenterFromScreen()
+        // Auto-collapse overlay into compact 1-line pill while placing target pin.
+        setCollapsed(true)
+        updateMarkerVisibilities()
+        updateTargetUi()
+        updatePillUi()
+
+        marker.view?.post {
+            syncMarkerCenterFromScreen(marker)
             updateTargetUi()
         }
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun installCrosshairTouchListener(
+        marker: TargetMarkerState,
         view: CrosshairView,
         wm: WindowManager,
         params: WindowManager.LayoutParams
@@ -940,7 +1373,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         var isDragging = false
 
         view.setOnTouchListener { v, event ->
-            if (targetState != TargetState.EDITING) return@setOnTouchListener false
+            if (marker.state != TargetState.EDITING) return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -965,9 +1398,9 @@ class AutoClickAccessibilityService : AccessibilityService() {
                             .coerceIn(-halfW, (screenW - halfW).coerceAtLeast(-halfW))
                         params.y = (initialY + dy.roundToInt())
                             .coerceIn(-halfH, (screenH - halfH).coerceAtLeast(-halfH))
-                        if (crosshairView === v) {
+                        if (marker.view === v) {
                             runCatching { wm.updateViewLayout(v, params) }
-                            syncCrosshairCenterFromScreen()
+                            syncMarkerCenterFromScreen(marker)
                             updateTargetUi()
                         }
                     }
@@ -976,11 +1409,11 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
                 MotionEvent.ACTION_UP -> {
                     if (isDragging) {
-                        syncCrosshairCenterFromScreen()
+                        syncMarkerCenterFromScreen(marker)
                         updateTargetUi()
                     } else {
                         v.performClick()
-                        lockCrosshair()
+                        lockMarker(marker.slot, restorePanel = true)
                     }
                     isDragging = false
                     true
@@ -996,27 +1429,68 @@ class AutoClickAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun lockCrosshair() {
-        val view = crosshairView ?: return
-        syncCrosshairCenterFromScreen()
-        hasTargetCoordinates = true
-        targetState = TargetState.LOCKED
+    private fun lockMarker(slot: TargetSlot, restorePanel: Boolean) {
+        val marker = targetMarkers[slot] ?: return
+        val view = marker.view ?: return
+        syncMarkerCenterFromScreen(marker)
+        marker.hasCoordinates = true
+        marker.state = TargetState.LOCKED
         view.mode = CrosshairView.Mode.LOCKED
-        setCrosshairPassThrough(true)
+        setMarkerPassThrough(marker, true)
+        if (activeEditingSlot == slot) {
+            activeEditingSlot = null
+        }
+        updateMarkerVisibilities()
         updateTargetUi()
+
+        if (restorePanel && restoreExpandedAfterPlacement) {
+            restoreExpandedAfterPlacement = false
+            setCollapsed(false)
+        }
+        updatePillUi()
     }
 
-    private fun setCrosshairPassThrough(passThrough: Boolean) {
-        val view = crosshairView ?: return
-        val params = crosshairParams ?: return
+    private fun setMarkerPassThrough(marker: TargetMarkerState, passThrough: Boolean) {
+        val view = marker.view ?: return
+        val params = marker.params ?: return
         val wm = windowManager ?: return
-        params.flags = if (passThrough) CROSSHAIR_PASSTHROUGH_FLAGS else CROSSHAIR_EDITING_FLAGS
-        runCatching { wm.updateViewLayout(view, params) }
+        val targetFlags = if (passThrough) CROSSHAIR_PASSTHROUGH_FLAGS else CROSSHAIR_EDITING_FLAGS
+        if (params.flags != targetFlags) {
+            params.flags = targetFlags
+            runCatching { wm.updateViewLayout(view, params) }
+        }
     }
 
-    private fun syncCrosshairCenterFromScreen() {
-        val view = crosshairView ?: return
-        val params = crosshairParams ?: return
+    private fun setAllActiveMarkersRunning(running: Boolean) {
+        targetMarkers.values.forEach { marker ->
+            val view = marker.view ?: return@forEach
+            if (marker.state == TargetState.LOCKED) {
+                view.mode = if (running) CrosshairView.Mode.RUNNING else CrosshairView.Mode.LOCKED
+                setMarkerPassThrough(marker, true)
+            }
+        }
+    }
+
+    private fun updateMarkerVisibilities() {
+        val isSplit = clickMode == ClickMode.SPLIT
+        targetMarkers.values.forEach { marker ->
+            val view = marker.view ?: return@forEach
+            val shouldShow = when {
+                marker.state == TargetState.NONE -> false
+                marker.state == TargetState.EDITING -> true
+                marker.slot == TargetSlot.SINGLE -> !isSplit
+                else -> isSplit && splitPinsVisible
+            }
+            view.visibility = if (shouldShow) View.VISIBLE else View.GONE
+            if (marker.state != TargetState.EDITING) {
+                setMarkerPassThrough(marker, true)
+            }
+        }
+    }
+
+    private fun syncMarkerCenterFromScreen(marker: TargetMarkerState) {
+        val view = marker.view ?: return
+        val params = marker.params ?: return
         val (screenW, screenH) = getRealScreenSize()
         val loc = IntArray(2)
         view.getLocationOnScreen(loc)
@@ -1024,20 +1498,25 @@ class AutoClickAccessibilityService : AccessibilityService() {
         val height = if (view.height > 0) view.height else params.height
         val rawCenterX = loc[0] + (width / 2f)
         val rawCenterY = loc[1] + (height / 2f)
-        targetRawX = rawCenterX.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
-        targetRawY = rawCenterY.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
+        marker.rawX = rawCenterX.coerceIn(0f, (screenW - 1).coerceAtLeast(0).toFloat())
+        marker.rawY = rawCenterY.coerceIn(0f, (screenH - 1).coerceAtLeast(0).toFloat())
     }
 
-    private fun removeCrosshair() {
-        val view = crosshairView
+    private fun removeAllCrosshairs() {
         val wm = windowManager
-        if (view != null && wm != null) {
-            runCatching { wm.removeView(view) }
+        targetMarkers.values.forEach { marker ->
+            val view = marker.view
+            if (view != null && wm != null) {
+                runCatching { wm.removeView(view) }
+            }
+            marker.view = null
+            marker.params = null
+            marker.state = TargetState.NONE
+            marker.hasCoordinates = false
+            marker.rawX = 0f
+            marker.rawY = 0f
         }
-        crosshairView = null
-        crosshairParams = null
-        targetState = TargetState.NONE
-        hasTargetCoordinates = false
+        activeEditingSlot = null
     }
 
     private fun getRealScreenSize(): Pair<Int, Int> {
@@ -1217,33 +1696,87 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     private fun updateTargetUi() {
-        val coordText = targetCoordText ?: return
-        val button = setTargetButton ?: return
-        val xInt = targetRawX.roundToInt()
-        val yInt = targetRawY.roundToInt()
+        val isIdle = runPhase == RunPhase.IDLE
 
-        when (targetState) {
-            TargetState.NONE -> {
-                coordText.text = getString(R.string.overlay_target_unset)
-                coordText.setTextColor(
-                    MaterialColors.getColor(coordText, com.google.android.material.R.attr.colorOnSurfaceVariant)
+        // Single / Repeat target row
+        targetMarkers[TargetSlot.SINGLE]?.let { single ->
+            val coordText = targetCoordText
+            val button = setTargetButton
+            val xInt = single.rawX.roundToInt()
+            val yInt = single.rawY.roundToInt()
+            if (coordText != null) {
+                when (single.state) {
+                    TargetState.NONE -> {
+                        coordText.text = getString(R.string.overlay_target_unset)
+                        coordText.setTextColor(
+                            MaterialColors.getColor(coordText, com.google.android.material.R.attr.colorOnSurfaceVariant)
+                        )
+                    }
+
+                    TargetState.EDITING -> {
+                        coordText.text = getString(R.string.overlay_target_editing, xInt, yInt)
+                        coordText.setTextColor(COLOR_CYAN)
+                    }
+
+                    TargetState.LOCKED -> {
+                        coordText.text = getString(R.string.overlay_target_locked, xInt, yInt)
+                        coordText.setTextColor(COLOR_GREEN)
+                    }
+                }
+            }
+            if (button != null) {
+                button.text = getString(
+                    if (single.state == TargetState.EDITING) R.string.overlay_lock_target else R.string.overlay_set_target
                 )
-                button.text = getString(R.string.overlay_set_target)
-            }
-
-            TargetState.EDITING -> {
-                coordText.text = getString(R.string.overlay_target_editing, xInt, yInt)
-                coordText.setTextColor(COLOR_CYAN)
-                button.text = getString(R.string.overlay_lock_target)
-            }
-
-            TargetState.LOCKED -> {
-                coordText.text = getString(R.string.overlay_target_locked, xInt, yInt)
-                coordText.setTextColor(COLOR_GREEN)
-                button.text = getString(R.string.overlay_set_target)
+                button.isEnabled = isIdle
             }
         }
-        button.isEnabled = runPhase == RunPhase.IDLE
+
+        // Split target rows
+        updateSplitTargetRow(TargetSlot.T1, splitT1CoordText, splitT1SetButton, isIdle)
+        updateSplitTargetRow(TargetSlot.T2, splitT2CoordText, splitT2SetButton, isIdle)
+        updateSplitTargetRow(TargetSlot.T3, splitT3CoordText, splitT3SetButton, isIdle)
+
+        splitPinsToggleButton?.setText(
+            if (splitPinsVisible) R.string.overlay_split_pins_hide else R.string.overlay_split_pins_show
+        )
+    }
+
+    private fun updateSplitTargetRow(
+        slot: TargetSlot,
+        coordView: MaterialTextView?,
+        button: MaterialButton?,
+        isIdle: Boolean
+    ) {
+        val marker = targetMarkers[slot] ?: return
+        val xInt = marker.rawX.roundToInt()
+        val yInt = marker.rawY.roundToInt()
+        if (coordView != null) {
+            when (marker.state) {
+                TargetState.NONE -> {
+                    coordView.setText(R.string.overlay_split_coord_unset)
+                    coordView.setTextColor(
+                        MaterialColors.getColor(coordView, com.google.android.material.R.attr.colorOnSurfaceVariant)
+                    )
+                }
+
+                TargetState.EDITING -> {
+                    coordView.text = getString(R.string.overlay_split_coord_editing, xInt, yInt)
+                    coordView.setTextColor(COLOR_CYAN)
+                }
+
+                TargetState.LOCKED -> {
+                    coordView.text = getString(R.string.overlay_split_coord_locked, xInt, yInt)
+                    coordView.setTextColor(COLOR_GREEN)
+                }
+            }
+        }
+        if (button != null) {
+            button.setText(
+                if (marker.state == TargetState.EDITING) R.string.overlay_split_lock else R.string.overlay_split_set
+            )
+            button.isEnabled = isIdle
+        }
     }
 
     // ---- Execution loop ----
@@ -1258,11 +1791,6 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (!hasTargetCoordinates || targetState != TargetState.LOCKED) {
-            showStatusError(getString(R.string.overlay_status_target_required))
-            return
-        }
-
         val parsedTime = parseTargetTimeFromFields()
         if (parsedTime == null) {
             showStatusError(getString(R.string.overlay_status_invalid_time))
@@ -1272,22 +1800,54 @@ class AutoClickAccessibilityService : AccessibilityService() {
         val mode = clickMode
         var intervalMs = 0L
         var durationMs = 0L
-        val strokeDurationMs = if (mode == ClickMode.SINGLE) {
-            ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS
-        } else {
-            val parsedInterval = ClickSchedule.parseIntervalMs(intervalInput?.text?.toString().orEmpty())
-            if (parsedInterval == null) {
-                showStatusError(getString(R.string.overlay_status_invalid_interval))
-                return
+        var strokeDurationMs = ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS
+        var splitConfig: SplitConfig? = null
+
+        when (mode) {
+            ClickMode.SINGLE -> {
+                val single = targetMarkers[TargetSlot.SINGLE]
+                if (single == null || !single.hasCoordinates || single.state != TargetState.LOCKED) {
+                    showStatusError(getString(R.string.overlay_status_target_required))
+                    return
+                }
             }
-            val parsedDuration = ClickSchedule.parseDurationMs(durationInput?.text?.toString().orEmpty())
-            if (parsedDuration == null) {
-                showStatusError(getString(R.string.overlay_status_invalid_duration))
-                return
+
+            ClickMode.REPEAT -> {
+                val single = targetMarkers[TargetSlot.SINGLE]
+                if (single == null || !single.hasCoordinates || single.state != TargetState.LOCKED) {
+                    showStatusError(getString(R.string.overlay_status_target_required))
+                    return
+                }
+                val parsedInterval = ClickSchedule.parseIntervalMs(intervalInput?.text?.toString().orEmpty())
+                if (parsedInterval == null) {
+                    showStatusError(getString(R.string.overlay_status_invalid_interval))
+                    return
+                }
+                val parsedDuration = ClickSchedule.parseDurationMs(durationInput?.text?.toString().orEmpty())
+                if (parsedDuration == null) {
+                    showStatusError(getString(R.string.overlay_status_invalid_duration))
+                    return
+                }
+                intervalMs = parsedInterval
+                durationMs = parsedDuration
+                strokeDurationMs = ClickSchedule.computeSafeStrokeDurationMs(parsedInterval)
             }
-            intervalMs = parsedInterval
-            durationMs = parsedDuration
-            ClickSchedule.computeSafeStrokeDurationMs(parsedInterval)
+
+            ClickMode.SPLIT -> {
+                val t1 = targetMarkers[TargetSlot.T1]
+                val t2 = targetMarkers[TargetSlot.T2]
+                val t3 = targetMarkers[TargetSlot.T3]
+                val allLocked = listOf(t1, t2, t3).all {
+                    it != null && it.hasCoordinates && it.state == TargetState.LOCKED
+                }
+                if (!allLocked) {
+                    showStatusError(getString(R.string.overlay_status_split_targets_required))
+                    return
+                }
+                val validated = parseSplitConfigOrReportError() ?: return
+                splitConfig = validated
+                persistSplitConfig(validated)
+            }
         }
 
         val resolved = ClickSchedule.resolveTargetEpochMs(
@@ -1295,31 +1855,48 @@ class AutoClickAccessibilityService : AccessibilityService() {
             nowInternetEpochMs = nowInternetMs,
             zoneId = ZoneId.systemDefault()
         )
-        val targetX = targetRawX
-        val targetY = targetRawY
         val endEpochMs = resolved.targetEpochMs + durationMs
 
         probeJob?.cancel()
         probeJob = null
         isProbing = false
+        restoreExpandedAfterPlacement = false
 
-        // Ensure target marker never intercepts dispatched gestures.
-        setCrosshairPassThrough(true)
-        crosshairView?.mode = CrosshairView.Mode.RUNNING
+        // Always switch all active markers to FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE while armed/running.
+        setAllActiveMarkersRunning(true)
 
         activeRunMode = mode
+        activeSplitConfig = splitConfig
+        splitStage = if (mode == ClickMode.SPLIT) SplitStage.ARMED else SplitStage.NONE
         armedTarget = resolved
         val runToken = runGeneration.incrementAndGet()
         tapsDispatched.set(0)
         runPhase = RunPhase.ARMED
         lastStatusMessage = null
         lastStatusIsError = false
+
+        // Auto-collapse panel into compact 1-line pill when Arm/Start is tapped.
+        setCollapsed(true)
         updateRunUi()
         updateRunStatusLine(nowInternetMs)
+
+        val singleMarker = targetMarkers[TargetSlot.SINGLE]
+        val t1Marker = targetMarkers[TargetSlot.T1]
+        val t2Marker = targetMarkers[TargetSlot.T2]
+        val t3Marker = targetMarkers[TargetSlot.T3]
+        val targetX = singleMarker?.rawX ?: 0f
+        val targetY = singleMarker?.rawY ?: 0f
+        val t1X = t1Marker?.rawX ?: 0f
+        val t1Y = t1Marker?.rawY ?: 0f
+        val t2X = t2Marker?.rawX ?: 0f
+        val t2Y = t2Marker?.rawY ?: 0f
+        val t3X = t3Marker?.rawX ?: 0f
+        val t3Y = t3Marker?.rawY ?: 0f
 
         runJob?.cancel()
         runJob = scope.launch(Dispatchers.Default) {
             var finishedNormally = false
+            var splitOutcome: SplitOutcome? = null
             try {
                 // Phase 1: sleep coarsely with coroutine delay until ~20 ms before target.
                 while (isActive) {
@@ -1345,44 +1922,62 @@ class AutoClickAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                // Phase 3: dispatch single tap or repeating taps anchored to targetEpochMs.
-                if (mode == ClickMode.SINGLE) {
-                    if (dispatchTap(targetX, targetY, strokeDurationMs)) {
-                        tapsDispatched.incrementAndGet()
-                    }
-                    finishedNormally = true
-                } else {
-                    var nextTapMs = resolved.targetEpochMs
-                    while (isActive) {
-                        val nowMs = ntpClient.currentInternetTimeMs() ?: break
-                        if (nowMs >= endEpochMs) {
-                            finishedNormally = true
-                            break
-                        }
-
-                        val waitMs = nextTapMs - nowMs
-                        if (waitMs > ClickSchedule.BUSY_WAIT_WINDOW_MS) {
-                            delay(minOf(waitMs - ClickSchedule.BUSY_WAIT_WINDOW_MS, WAIT_SLICE_MS))
-                            continue
-                        }
-                        if (waitMs > 0L) {
-                            continue
-                        }
-
+                when (mode) {
+                    ClickMode.SINGLE -> {
                         if (dispatchTap(targetX, targetY, strokeDurationMs)) {
                             tapsDispatched.incrementAndGet()
                         }
+                        finishedNormally = true
+                    }
 
-                        nextTapMs += intervalMs
-                        val afterMs = ntpClient.currentInternetTimeMs() ?: break
-                        if (nextTapMs < afterMs) {
-                            val skipped = ((afterMs - nextTapMs) / intervalMs) + 1L
-                            nextTapMs += skipped * intervalMs
+                    ClickMode.REPEAT -> {
+                        var nextTapMs = resolved.targetEpochMs
+                        while (isActive) {
+                            val nowMs = ntpClient.currentInternetTimeMs() ?: break
+                            if (nowMs >= endEpochMs) {
+                                finishedNormally = true
+                                break
+                            }
+
+                            val waitMs = nextTapMs - nowMs
+                            if (waitMs > ClickSchedule.BUSY_WAIT_WINDOW_MS) {
+                                delay(minOf(waitMs - ClickSchedule.BUSY_WAIT_WINDOW_MS, WAIT_SLICE_MS))
+                                continue
+                            }
+                            if (waitMs > 0L) {
+                                continue
+                            }
+
+                            if (dispatchTap(targetX, targetY, strokeDurationMs)) {
+                                tapsDispatched.incrementAndGet()
+                            }
+
+                            nextTapMs += intervalMs
+                            val afterMs = ntpClient.currentInternetTimeMs() ?: break
+                            if (nextTapMs < afterMs) {
+                                val skipped = ((afterMs - nextTapMs) / intervalMs) + 1L
+                                nextTapMs += skipped * intervalMs
+                            }
+                            if (nextTapMs >= endEpochMs) {
+                                finishedNormally = true
+                                break
+                            }
                         }
-                        if (nextTapMs >= endEpochMs) {
-                            finishedNormally = true
-                            break
-                        }
+                    }
+
+                    ClickMode.SPLIT -> {
+                        val cfg = splitConfig ?: return@launch
+                        splitOutcome = executeSplitSequence(
+                            runToken = runToken,
+                            config = cfg,
+                            t1X = t1X,
+                            t1Y = t1Y,
+                            t2X = t2X,
+                            t2Y = t2Y,
+                            t3X = t3X,
+                            t3Y = t3Y
+                        )
+                        finishedNormally = splitOutcome != null
                     }
                 }
             } catch (_: CancellationException) {
@@ -1392,12 +1987,214 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 if (finishedNormally) {
                     mainHandler.post {
                         if (runGeneration.get() == runToken && overlayView != null) {
-                            completeRun(totalTaps)
+                            val outcome = splitOutcome
+                            if (outcome != null) {
+                                completeSplitRun(outcome)
+                            } else {
+                                completeRun(totalTaps)
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    private suspend fun executeSplitSequence(
+        runToken: Int,
+        config: SplitConfig,
+        t1X: Float,
+        t1Y: Float,
+        t2X: Float,
+        t2Y: Float,
+        t3X: Float,
+        t3Y: Float
+    ): SplitOutcome? {
+        // Step 1: T1 (Claim) - 1 tap or configured burst (1-5).
+        postSplitStage(runToken, SplitStage.T1)
+        val t1StrokeMs = if (config.t1TapCount > 1) {
+            ClickSchedule.computeSafeStrokeDurationMs(config.t1IntervalMs)
+        } else {
+            ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS
+        }
+
+        val t1StartElapsed = SystemClock.elapsedRealtime()
+        for (i in 0 until config.t1TapCount) {
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return null
+            if (i > 0) {
+                val nextTapElapsed = t1StartElapsed + (i * config.t1IntervalMs)
+                val waitMs = nextTapElapsed - SystemClock.elapsedRealtime()
+                if (waitMs > 0L) {
+                    delay(waitMs)
+                }
+            }
+            awaitGestureIdle(t1StrokeMs + 120L)
+            if (dispatchTap(t1X, t1Y, t1StrokeMs)) {
+                tapsDispatched.incrementAndGet()
+            }
+        }
+        awaitGestureIdle(t1StrokeMs + 120L)
+
+        // Step 2: T1 -> T2 Handoff Delay.
+        if (config.handoffDelayMs > 0L) {
+            postSplitStage(runToken, SplitStage.HANDOFF)
+            delay(config.handoffDelayMs)
+        }
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive) return null
+
+        // Step 3: T2 (Enter) - single tap.
+        postSplitStage(runToken, SplitStage.T2)
+        awaitGestureIdle(ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS + 120L)
+        if (dispatchTap(t2X, t2Y, ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS)) {
+            tapsDispatched.incrementAndGet()
+        }
+        awaitGestureIdle(ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS + 120L)
+
+        // Step 4: Wait condition between T2 and T3.
+        postSplitStage(runToken, SplitStage.WAITING_T3)
+        if (config.t2ToT3Mode == T2ToT3Mode.WAIT_TEXT) {
+            val deadlineElapsedMs = SystemClock.elapsedRealtime() + config.waitTimeoutMs
+            var detected = false
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                val currentWindows = runCatching { windows }.getOrNull().orEmpty()
+                if (NodeInspector.findTextInPackage(
+                        windows = currentWindows,
+                        targetPackage = NodeInspector.SHOPEE_LITE_PACKAGE,
+                        targetText = config.waitText
+                    )
+                ) {
+                    detected = true
+                    break
+                }
+                if (SystemClock.elapsedRealtime() >= deadlineElapsedMs) {
+                    break
+                }
+                delay(SPLIT_WAIT_POLL_MS)
+            }
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return null
+            if (!detected) {
+                return SplitOutcome.TimedOut(config.waitText)
+            }
+            if (config.postDetectDelayMs > 0L) {
+                delay(config.postDetectDelayMs)
+            }
+        } else {
+            if (config.fixedDelayMs > 0L) {
+                delay(config.fixedDelayMs)
+            }
+        }
+
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive) return null
+
+        // Step 5: T3 (Order) - single tap.
+        awaitGestureIdle(ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS + 120L)
+        if (dispatchTap(t3X, t3Y, ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS)) {
+            tapsDispatched.incrementAndGet()
+        }
+        return SplitOutcome.Completed(tapsDispatched.get())
+    }
+
+    private fun postSplitStage(runToken: Int, stage: SplitStage) {
+        mainHandler.post {
+            if (runGeneration.get() == runToken && runPhase != RunPhase.IDLE && overlayView != null) {
+                splitStage = stage
+                updateRunStatusLine(ntpClient.currentInternetTimeMs())
+                updatePillUi()
+            }
+        }
+    }
+
+    private suspend fun awaitGestureIdle(maxWaitMs: Long) {
+        val deadline = SystemClock.elapsedRealtime() + maxWaitMs
+        while (gestureInFlight.get() && SystemClock.elapsedRealtime() < deadline) {
+            delay(GESTURE_POLL_MS)
+        }
+    }
+
+    private fun parseSplitConfigOrReportError(): SplitConfig? {
+        val t1Count = ClickSchedule.parseT1TapCount(splitT1CountInput?.text?.toString().orEmpty())
+        if (t1Count == null) {
+            showStatusError(getString(R.string.overlay_status_invalid_split_count))
+            return null
+        }
+        val t1IntervalMs = ClickSchedule.parseBoundedLong(
+            splitT1IntervalInput?.text?.toString().orEmpty(),
+            SplitConfig.MIN_T1_INTERVAL_MS,
+            SplitConfig.MAX_T1_INTERVAL_MS
+        )
+        if (t1IntervalMs == null) {
+            showStatusError(getString(R.string.overlay_status_invalid_split_interval))
+            return null
+        }
+        val handoffDelayMs = ClickSchedule.parseBoundedLong(
+            splitHandoffInput?.text?.toString().orEmpty(),
+            SplitConfig.MIN_HANDOFF_DELAY_MS,
+            SplitConfig.MAX_HANDOFF_DELAY_MS
+        )
+        if (handoffDelayMs == null) {
+            showStatusError(getString(R.string.overlay_status_invalid_split_handoff))
+            return null
+        }
+        val waitText = splitWaitTextInput?.text?.toString().orEmpty().trim()
+        val postDetectDelayMs = ClickSchedule.parseBoundedLong(
+            splitPostDetectInput?.text?.toString().orEmpty(),
+            SplitConfig.MIN_POST_DETECT_DELAY_MS,
+            SplitConfig.MAX_POST_DETECT_DELAY_MS
+        )
+        val waitTimeoutMs = ClickSchedule.parseBoundedLong(
+            splitTimeoutInput?.text?.toString().orEmpty(),
+            SplitConfig.MIN_WAIT_TIMEOUT_MS,
+            SplitConfig.MAX_WAIT_TIMEOUT_MS
+        )
+        val fixedDelayMs = ClickSchedule.parseBoundedLong(
+            splitFixedDelayInput?.text?.toString().orEmpty(),
+            SplitConfig.MIN_FIXED_DELAY_MS,
+            SplitConfig.MAX_FIXED_DELAY_MS
+        )
+
+        if (splitT2ToT3Mode == T2ToT3Mode.WAIT_TEXT) {
+            if (waitText.isEmpty()) {
+                showStatusError(getString(R.string.overlay_status_invalid_split_watch_text))
+                return null
+            }
+            if (postDetectDelayMs == null) {
+                showStatusError(getString(R.string.overlay_status_invalid_split_post_detect))
+                return null
+            }
+            if (waitTimeoutMs == null) {
+                showStatusError(getString(R.string.overlay_status_invalid_split_timeout))
+                return null
+            }
+        } else {
+            if (fixedDelayMs == null) {
+                showStatusError(getString(R.string.overlay_status_invalid_split_fixed_delay))
+                return null
+            }
+        }
+
+        return SplitConfig(
+            t1TapCount = t1Count,
+            t1IntervalMs = t1IntervalMs,
+            handoffDelayMs = handoffDelayMs,
+            t2ToT3Mode = splitT2ToT3Mode,
+            waitText = waitText.ifEmpty { SplitConfig.DEFAULT_WAIT_TEXT },
+            postDetectDelayMs = postDetectDelayMs ?: SplitConfig.DEFAULT_POST_DETECT_DELAY_MS,
+            waitTimeoutMs = waitTimeoutMs ?: SplitConfig.DEFAULT_WAIT_TIMEOUT_MS,
+            fixedDelayMs = fixedDelayMs ?: SplitConfig.DEFAULT_FIXED_DELAY_MS
+        )
+    }
+
+    private fun persistSplitConfig(config: SplitConfig) {
+        prefs.edit()
+            .putInt(KEY_SPLIT_T1_COUNT, config.t1TapCount)
+            .putLong(KEY_SPLIT_T1_INTERVAL_MS, config.t1IntervalMs)
+            .putLong(KEY_SPLIT_HANDOFF_MS, config.handoffDelayMs)
+            .putString(KEY_SPLIT_T2_T3_MODE, config.t2ToT3Mode.name)
+            .putString(KEY_SPLIT_WAIT_TEXT, config.waitText)
+            .putLong(KEY_SPLIT_POST_DETECT_MS, config.postDetectDelayMs)
+            .putLong(KEY_SPLIT_TIMEOUT_MS, config.waitTimeoutMs)
+            .putLong(KEY_SPLIT_FIXED_DELAY_MS, config.fixedDelayMs)
+            .apply()
     }
 
     private fun dispatchTap(x: Float, y: Float, strokeDurationMs: Long): Boolean {
@@ -1439,11 +2236,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private fun completeRun(totalTaps: Int) {
         runJob = null
         armedTarget = null
+        activeSplitConfig = null
         runPhase = RunPhase.IDLE
-        if (targetState == TargetState.LOCKED) {
-            crosshairView?.mode = CrosshairView.Mode.LOCKED
-            setCrosshairPassThrough(true)
-        }
+        splitStage = SplitStage.NONE
+        setAllActiveMarkersRunning(false)
         lastStatusMessage = if (activeRunMode == ClickMode.SINGLE && totalTaps == 1) {
             getString(R.string.overlay_status_done_single)
         } else {
@@ -1455,18 +2251,41 @@ class AutoClickAccessibilityService : AccessibilityService() {
         updateTargetUi()
     }
 
+    private fun completeSplitRun(outcome: SplitOutcome) {
+        runJob = null
+        armedTarget = null
+        activeSplitConfig = null
+        runPhase = RunPhase.IDLE
+        setAllActiveMarkersRunning(false)
+        when (outcome) {
+            is SplitOutcome.Completed -> {
+                splitStage = SplitStage.DONE
+                lastStatusMessage = getString(R.string.overlay_status_split_done, outcome.totalTaps)
+                lastStatusIsError = false
+            }
+
+            is SplitOutcome.TimedOut -> {
+                splitStage = SplitStage.TIMED_OUT
+                lastStatusMessage = getString(R.string.overlay_status_split_timeout, outcome.watchText)
+                lastStatusIsError = true
+            }
+        }
+        updateRunUi()
+        updateSyncUi(ntpClient.state.value)
+        updateTargetUi()
+    }
+
     private fun stopRun(interrupted: Boolean, silent: Boolean = false) {
         val wasActive = runPhase != RunPhase.IDLE || runJob?.isActive == true
         runGeneration.incrementAndGet()
         runJob?.cancel()
         runJob = null
         armedTarget = null
+        activeSplitConfig = null
         runPhase = RunPhase.IDLE
+        splitStage = SplitStage.NONE
 
-        if (targetState == TargetState.LOCKED) {
-            crosshairView?.mode = CrosshairView.Mode.LOCKED
-            setCrosshairPassThrough(true)
-        }
+        setAllActiveMarkersRunning(false)
 
         if (wasActive && !silent) {
             val count = tapsDispatched.get()
@@ -1506,6 +2325,20 @@ class AutoClickAccessibilityService : AccessibilityService() {
                     "--:--.-"
                 }
                 statusView.text = when {
+                    activeRunMode == ClickMode.SPLIT && target.isNextDay -> getString(
+                        R.string.overlay_status_armed_split_tomorrow,
+                        target.formattedTarget,
+                        target.zoneLabel,
+                        remaining
+                    )
+
+                    activeRunMode == ClickMode.SPLIT -> getString(
+                        R.string.overlay_status_armed_split_today,
+                        target.formattedTarget,
+                        target.zoneLabel,
+                        remaining
+                    )
+
                     activeRunMode == ClickMode.SINGLE && target.isNextDay -> getString(
                         R.string.overlay_status_armed_single_tomorrow,
                         target.formattedTarget,
@@ -1539,7 +2372,32 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
 
             RunPhase.RUNNING -> {
-                statusView.text = if (activeRunMode == ClickMode.SINGLE) {
+                statusView.text = if (activeRunMode == ClickMode.SPLIT) {
+                    val cfg = activeSplitConfig
+                    when (splitStage) {
+                        SplitStage.T1 -> getString(
+                            R.string.overlay_status_split_t1,
+                            cfg?.t1TapCount ?: 1
+                        )
+
+                        SplitStage.HANDOFF -> getString(
+                            R.string.overlay_status_split_handoff,
+                            cfg?.handoffDelayMs ?: 0L
+                        )
+
+                        SplitStage.T2 -> getString(R.string.overlay_status_split_t2)
+
+                        SplitStage.WAITING_T3 -> {
+                            if (cfg?.t2ToT3Mode == T2ToT3Mode.WAIT_TEXT) {
+                                getString(R.string.overlay_status_split_wait_text, cfg.waitText)
+                            } else {
+                                getString(R.string.overlay_status_split_wait_fixed, cfg?.fixedDelayMs ?: 0L)
+                            }
+                        }
+
+                        else -> getString(R.string.overlay_status_running, tapsDispatched.get())
+                    }
+                } else if (activeRunMode == ClickMode.SINGLE) {
                     getString(R.string.overlay_status_running_single)
                 } else {
                     getString(R.string.overlay_status_running, tapsDispatched.get())
@@ -1568,17 +2426,34 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     private fun applyClickModeUi() {
-        val checkedId = if (clickMode == ClickMode.SINGLE) {
-            R.id.modeSingleButton
-        } else {
-            R.id.modeRepeatButton
+        val checkedId = when (clickMode) {
+            ClickMode.SINGLE -> R.id.modeSingleButton
+            ClickMode.REPEAT -> R.id.modeRepeatButton
+            ClickMode.SPLIT -> R.id.modeSplitButton
         }
         clickModeToggle?.let { toggle ->
             if (toggle.checkedButtonId != checkedId) {
                 toggle.check(checkedId)
             }
         }
-        repeatOptionsRow?.visibility = if (clickMode == ClickMode.SINGLE) View.GONE else View.VISIBLE
+        repeatOptionsRow?.visibility = if (clickMode == ClickMode.REPEAT) View.VISIBLE else View.GONE
+        singleTargetRow?.visibility = if (clickMode == ClickMode.SPLIT) View.GONE else View.VISIBLE
+        splitOptionsContainer?.visibility = if (clickMode == ClickMode.SPLIT) View.VISIBLE else View.GONE
+    }
+
+    private fun applySplitT2T3ModeUi() {
+        val checkedId = if (splitT2ToT3Mode == T2ToT3Mode.FIXED_DELAY) {
+            R.id.splitModeFixedDelayButton
+        } else {
+            R.id.splitModeWaitTextButton
+        }
+        splitT2T3Toggle?.let { toggle ->
+            if (toggle.checkedButtonId != checkedId) {
+                toggle.check(checkedId)
+            }
+        }
+        splitWaitTextGroup?.visibility = if (splitT2ToT3Mode == T2ToT3Mode.WAIT_TEXT) View.VISIBLE else View.GONE
+        splitFixedDelayGroup?.visibility = if (splitT2ToT3Mode == T2ToT3Mode.FIXED_DELAY) View.VISIBLE else View.GONE
     }
 
     private fun updateRunUi() {
@@ -1586,7 +2461,13 @@ class AutoClickAccessibilityService : AccessibilityService() {
         allInputs().forEach { it.isEnabled = isIdle }
         modeSingleButton?.isEnabled = isIdle
         modeRepeatButton?.isEnabled = isIdle
+        modeSplitButton?.isEnabled = isIdle
+        splitModeWaitTextButton?.isEnabled = isIdle
+        splitModeFixedDelayButton?.isEnabled = isIdle
         setTargetButton?.isEnabled = isIdle
+        splitT1SetButton?.isEnabled = isIdle
+        splitT2SetButton?.isEnabled = isIdle
+        splitT3SetButton?.isEnabled = isIdle
         syncButton?.isEnabled = runPhase != RunPhase.RUNNING &&
             ntpClient.state.value.status != NtpSyncStatus.SYNCING
         updateToolsUi()
@@ -1607,36 +2488,80 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
         }
 
-        collapsedStatusDot?.let { dot ->
-            val dotColor = when (runPhase) {
-                RunPhase.IDLE -> MaterialColors.getColor(dot, com.google.android.material.R.attr.colorOutline)
-                RunPhase.ARMED -> COLOR_AMBER
-                RunPhase.RUNNING -> COLOR_GREEN
+        updatePillUi()
+        updateRunStatusLine(ntpClient.currentInternetTimeMs())
+    }
+
+    private fun updatePillUi() {
+        val isIdle = runPhase == RunPhase.IDLE
+        val editing = activeEditingSlot
+
+        val (dotColor, labelRes, labelColor) = when {
+            runPhase == RunPhase.ARMED -> Triple(
+                COLOR_AMBER,
+                R.string.overlay_pill_armed,
+                COLOR_AMBER
+            )
+
+            runPhase == RunPhase.RUNNING && activeRunMode == ClickMode.SPLIT -> when (splitStage) {
+                SplitStage.T1 -> Triple(COLOR_GREEN, R.string.overlay_pill_split_t1, COLOR_GREEN)
+                SplitStage.HANDOFF -> Triple(COLOR_AMBER, R.string.overlay_pill_split_handoff, COLOR_AMBER)
+                SplitStage.T2 -> Triple(COLOR_GREEN, R.string.overlay_pill_split_t2, COLOR_GREEN)
+                SplitStage.WAITING_T3 -> Triple(COLOR_AMBER, R.string.overlay_pill_split_wait, COLOR_AMBER)
+                else -> Triple(COLOR_GREEN, R.string.overlay_pill_running, COLOR_GREEN)
             }
+
+            runPhase == RunPhase.RUNNING -> Triple(
+                COLOR_GREEN,
+                R.string.overlay_pill_running,
+                COLOR_GREEN
+            )
+
+            editing != null -> Triple(
+                COLOR_CYAN,
+                when (editing) {
+                    TargetSlot.SINGLE -> R.string.overlay_pill_place_target
+                    TargetSlot.T1 -> R.string.overlay_pill_place_t1
+                    TargetSlot.T2 -> R.string.overlay_pill_place_t2
+                    TargetSlot.T3 -> R.string.overlay_pill_place_t3
+                },
+                COLOR_CYAN
+            )
+
+            splitStage == SplitStage.DONE -> Triple(
+                COLOR_GREEN,
+                R.string.overlay_pill_split_done,
+                COLOR_GREEN
+            )
+
+            splitStage == SplitStage.TIMED_OUT -> Triple(
+                collapsedStateLabel?.let {
+                    MaterialColors.getColor(it, androidx.appcompat.R.attr.colorError)
+                } ?: Color.RED,
+                R.string.overlay_pill_split_timeout,
+                collapsedStateLabel?.let {
+                    MaterialColors.getColor(it, androidx.appcompat.R.attr.colorError)
+                } ?: Color.RED
+            )
+
+            else -> Triple(
+                collapsedStatusDot?.let {
+                    MaterialColors.getColor(it, com.google.android.material.R.attr.colorOutline)
+                } ?: Color.GRAY,
+                R.string.overlay_pill_idle,
+                collapsedStateLabel?.let {
+                    MaterialColors.getColor(it, com.google.android.material.R.attr.colorOnSurfaceVariant)
+                } ?: Color.GRAY
+            )
+        }
+
+        collapsedStatusDot?.let { dot ->
             ViewCompat.setBackgroundTintList(dot, ColorStateList.valueOf(dotColor))
         }
-
         collapsedStateLabel?.let { label ->
-            when (runPhase) {
-                RunPhase.IDLE -> {
-                    label.setText(R.string.overlay_pill_idle)
-                    label.setTextColor(
-                        MaterialColors.getColor(label, com.google.android.material.R.attr.colorOnSurfaceVariant)
-                    )
-                }
-
-                RunPhase.ARMED -> {
-                    label.setText(R.string.overlay_pill_armed)
-                    label.setTextColor(COLOR_AMBER)
-                }
-
-                RunPhase.RUNNING -> {
-                    label.setText(R.string.overlay_pill_running)
-                    label.setTextColor(COLOR_GREEN)
-                }
-            }
+            label.setText(labelRes)
+            label.setTextColor(labelColor)
         }
-
         collapsedActionButton?.let { button ->
             if (isIdle) {
                 button.setImageResource(R.drawable.ic_play)
@@ -1646,8 +2571,6 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 button.contentDescription = getString(R.string.overlay_pill_stop_action)
             }
         }
-
-        updateRunStatusLine(ntpClient.currentInternetTimeMs())
     }
 
     // ---- Collapsible Tools drawer (Node Inspector + Network Probe) ----
@@ -1655,10 +2578,6 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private fun setToolsExpanded(expanded: Boolean) {
         if (isToolsExpanded == expanded) return
         isToolsExpanded = expanded
-        if (!expanded) {
-            // Remember the unadjusted base target time only while the drawer is open.
-            baseTargetTime = null
-        }
         applyToolsExpandedState()
         overlayView?.post { clampOverlayToScreen() }
     }
@@ -1675,16 +2594,33 @@ class AutoClickAccessibilityService : AccessibilityService() {
         inspectTargetButton?.isEnabled = isIdle
         copyInspectorButton?.isEnabled = !lastInspectorReadout.isNullOrEmpty()
         probeUrlInput?.isEnabled = isIdle && !isProbing
+        probeBaseLeadInput?.isEnabled = isIdle && !isProbing
         probeButton?.isEnabled = isIdle && !isProbing
         probeButton?.setText(
             if (isProbing) R.string.overlay_probe_probing else R.string.overlay_probe_action
         )
         applyLeadButton?.isEnabled = isIdle && !isProbing && lastProbeResult != null
+        leadChip450?.isEnabled = isIdle
+        leadChip500?.isEnabled = isIdle
+        leadChip525?.isEnabled = isIdle
+        leadChip550?.isEnabled = isIdle
+    }
+
+    private fun resolveMarkerForInspector(): TargetMarkerState? {
+        return if (clickMode == ClickMode.SPLIT) {
+            targetMarkers[lastSplitInspectedSlot]?.takeIf { it.hasCoordinates }
+                ?: targetMarkers[TargetSlot.T1]?.takeIf { it.hasCoordinates }
+                ?: targetMarkers[TargetSlot.T2]?.takeIf { it.hasCoordinates }
+                ?: targetMarkers[TargetSlot.T3]?.takeIf { it.hasCoordinates }
+        } else {
+            targetMarkers[TargetSlot.SINGLE]?.takeIf { it.hasCoordinates }
+        }
     }
 
     private fun inspectTargetNode() {
         val readoutView = inspectorReadoutText ?: return
-        if (!hasTargetCoordinates) {
+        val marker = resolveMarkerForInspector()
+        if (marker == null) {
             lastInspectorReadout = null
             readoutView.setText(R.string.overlay_inspector_no_target)
             readoutView.setTextColor(
@@ -1705,8 +2641,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return
         }
 
-        val xInt = targetRawX.roundToInt()
-        val yInt = targetRawY.roundToInt()
+        val xInt = marker.rawX.roundToInt()
+        val yInt = marker.rawY.roundToInt()
         val info = NodeInspector.inspectAt(
             windows = currentWindows,
             ownPackageName = packageName,
@@ -1748,11 +2684,21 @@ class AutoClickAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(reset, COPY_FEEDBACK_DURATION_MS)
     }
 
+    private fun currentProbeBaseMs(): Long {
+        val parsed = NetworkProbe.parseBaseLeadMs(probeBaseLeadInput?.text?.toString().orEmpty())
+        if (parsed != null) return parsed
+        return prefs.getLong(KEY_PROBE_BASE_MS, NetworkProbe.DEFAULT_BASE_LEAD_MS)
+            .coerceIn(NetworkProbe.MIN_BASE_LEAD_MS, NetworkProbe.MAX_BASE_LEAD_MS)
+    }
+
     private fun triggerNetworkProbe() {
         val scope = serviceScope ?: return
         if (isProbing || runPhase != RunPhase.IDLE) return
 
         val rawUrl = probeUrlInput?.text?.toString().orEmpty()
+        val baseMs = currentProbeBaseMs()
+        prefs.edit().putLong(KEY_PROBE_BASE_MS, baseMs).apply()
+
         isProbing = true
         lastProbeResult = null
         probeApplyStatusText?.visibility = View.GONE
@@ -1767,11 +2713,11 @@ class AutoClickAccessibilityService : AccessibilityService() {
         probeJob?.cancel()
         probeJob = scope.launch {
             try {
-                val probeOutcome = networkProbe.probe(rawUrl) { ntpClient.currentInternetTimeMs() }
+                val probeOutcome = networkProbe.probe(rawUrl = rawUrl, baseMs = baseMs)
                 probeOutcome.onSuccess { result ->
-                    lastProbeResult = result
+                    lastProbeResult = result.withBaseMs(currentProbeBaseMs())
                     probeReadoutText?.let { readout ->
-                        readout.text = result.formatSummary()
+                        readout.text = lastProbeResult?.formatSummary().orEmpty()
                         readout.setTextColor(
                             MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurface)
                         )
@@ -1800,7 +2746,14 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     private fun applyProbeLeadTime() {
-        val result = lastProbeResult ?: return
+        val current = lastProbeResult ?: return
+        val updated = current.withBaseMs(currentProbeBaseMs())
+        lastProbeResult = updated
+        probeReadoutText?.text = updated.formatSummary()
+        applyLeadTimeMs(updated.suggestedLeadMs)
+    }
+
+    private fun applyLeadTimeMs(leadMs: Long) {
         if (runPhase != RunPhase.IDLE) return
 
         val statusView = probeApplyStatusText
@@ -1815,14 +2768,15 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return
         }
 
+        // Preserve unadjusted base target time so tapping Apply or quick chips never double-subtracts.
         baseTargetTime = baseTime
-        val adjusted = ClickSchedule.subtractLeadTime(baseTime, result.leadTimeMs)
+        val adjusted = ClickSchedule.subtractLeadTime(baseTime, leadMs)
         setTargetTimeFields(adjusted)
 
         statusView?.let {
             it.text = getString(
                 R.string.overlay_probe_applied,
-                result.leadTimeMs,
+                leadMs,
                 ClickSchedule.formatLocalTime(baseTime),
                 ClickSchedule.formatLocalTime(adjusted)
             )
@@ -1844,11 +2798,27 @@ class AutoClickAccessibilityService : AccessibilityService() {
     )
 
     companion object {
-        private const val INITIAL_X_DP = 16
-        private const val INITIAL_Y_DP = 96
+        private const val PREFS_NAME = "autoclick_prefs"
+        private const val KEY_PROBE_BASE_MS = "probe_base_ms"
+        private const val KEY_SPLIT_T1_COUNT = "split_t1_count"
+        private const val KEY_SPLIT_T1_INTERVAL_MS = "split_t1_interval_ms"
+        private const val KEY_SPLIT_HANDOFF_MS = "split_handoff_ms"
+        private const val KEY_SPLIT_T2_T3_MODE = "split_t2_t3_mode"
+        private const val KEY_SPLIT_WAIT_TEXT = "split_wait_text"
+        private const val KEY_SPLIT_POST_DETECT_MS = "split_post_detect_ms"
+        private const val KEY_SPLIT_TIMEOUT_MS = "split_timeout_ms"
+        private const val KEY_SPLIT_FIXED_DELAY_MS = "split_fixed_delay_ms"
+
+        private const val INITIAL_X_DP = 12
+        private const val INITIAL_Y_DP = 72
         private const val CROSSHAIR_SIZE_DP = 56
+        private const val OVERLAY_MAX_HEIGHT_RATIO = 0.40f
+        private const val PANEL_CHROME_RESERVE_DP = 78
+        private const val MIN_SCROLL_HEIGHT_DP = 110
         private const val CLOCK_TICK_INTERVAL_MS = 33L
         private const val WAIT_SLICE_MS = 500L
+        private const val SPLIT_WAIT_POLL_MS = 25L
+        private const val GESTURE_POLL_MS = 10L
         private const val ACCESSIBILITY_EVENT_THROTTLE_MS = 200L
         private const val COPY_FEEDBACK_DURATION_MS = 1_500L
 

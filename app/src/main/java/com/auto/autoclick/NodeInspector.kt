@@ -45,8 +45,100 @@ data class InspectedNodeInfo(
 }
 
 object NodeInspector {
+    const val SHOPEE_LITE_PACKAGE = "com.shopee.lite.id"
     private const val MAX_TRAVERSAL_DEPTH = 64
     private const val MAX_VISITED_NODES = 2_000
+
+    /**
+     * Returns true when a node matches [targetText] (case-insensitive substring),
+     * is enabled, and is visible to the user. Intentionally does NOT require
+     * `isClickable == true` because Shopee Lite renders "Buat Pesanan" as a
+     * non-clickable TextView inside a clickable parent container.
+     */
+    internal fun matchesWaitText(
+        nodeText: String?,
+        targetText: String,
+        isEnabled: Boolean,
+        isVisibleToUser: Boolean
+    ): Boolean {
+        if (!isEnabled || !isVisibleToUser) return false
+        val needle = targetText.trim()
+        if (needle.isEmpty() || nodeText.isNullOrEmpty()) return false
+        return nodeText.contains(needle, ignoreCase = true)
+    }
+
+    /**
+     * Searches interactive accessibility windows scoped to [targetPackage] for a visible,
+     * enabled node matching [targetText] (case-insensitive), ignoring accessibility overlays.
+     */
+    fun findTextInPackage(
+        windows: List<AccessibilityWindowInfo>,
+        targetPackage: String,
+        targetText: String
+    ): Boolean {
+        val needle = targetText.trim()
+        if (needle.isEmpty()) return false
+
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                if (root.packageName?.toString() != targetPackage) {
+                    continue
+                }
+                val visited = IntArray(1)
+                if (searchTextRecursive(root, needle, 0, visited)) {
+                    return true
+                }
+            } finally {
+                recycleCompat(root)
+            }
+        }
+        return false
+    }
+
+    private fun searchTextRecursive(
+        node: AccessibilityNodeInfo,
+        needle: String,
+        depth: Int,
+        visited: IntArray
+    ): Boolean {
+        if (depth > MAX_TRAVERSAL_DEPTH || visited[0] >= MAX_VISITED_NODES) {
+            return false
+        }
+        visited[0]++
+
+        if (!node.isVisibleToUser) {
+            return false
+        }
+
+        if (matchesWaitText(
+                nodeText = node.text?.toString(),
+                targetText = needle,
+                isEnabled = node.isEnabled,
+                isVisibleToUser = node.isVisibleToUser
+            )
+        ) {
+            return true
+        }
+
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (visited[0] >= MAX_VISITED_NODES) break
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            try {
+                if (searchTextRecursive(child, needle, depth + 1, visited)) {
+                    return true
+                }
+            } finally {
+                recycleCompat(child)
+            }
+        }
+        return false
+    }
 
     /**
      * Inspects all interactive accessibility windows from [windows], skipping [ownPackageName]

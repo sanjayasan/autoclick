@@ -10,7 +10,57 @@ import java.util.Locale
 
 enum class ClickMode {
     SINGLE,
-    REPEAT
+    REPEAT,
+    SPLIT
+}
+
+enum class T2ToT3Mode {
+    WAIT_TEXT,
+    FIXED_DELAY
+}
+
+enum class SplitStage {
+    NONE,
+    ARMED,
+    T1,
+    HANDOFF,
+    T2,
+    WAITING_T3,
+    DONE,
+    TIMED_OUT
+}
+
+data class SplitConfig(
+    val t1TapCount: Int = DEFAULT_T1_TAP_COUNT,
+    val t1IntervalMs: Long = DEFAULT_T1_INTERVAL_MS,
+    val handoffDelayMs: Long = DEFAULT_HANDOFF_DELAY_MS,
+    val t2ToT3Mode: T2ToT3Mode = T2ToT3Mode.WAIT_TEXT,
+    val waitText: String = DEFAULT_WAIT_TEXT,
+    val postDetectDelayMs: Long = DEFAULT_POST_DETECT_DELAY_MS,
+    val waitTimeoutMs: Long = DEFAULT_WAIT_TIMEOUT_MS,
+    val fixedDelayMs: Long = DEFAULT_FIXED_DELAY_MS
+) {
+    companion object {
+        const val MIN_T1_TAP_COUNT = 1
+        const val MAX_T1_TAP_COUNT = 5
+        const val DEFAULT_T1_TAP_COUNT = 1
+        const val MIN_T1_INTERVAL_MS = 10L
+        const val MAX_T1_INTERVAL_MS = 5_000L
+        const val DEFAULT_T1_INTERVAL_MS = 150L
+        const val MIN_HANDOFF_DELAY_MS = 0L
+        const val MAX_HANDOFF_DELAY_MS = 30_000L
+        const val DEFAULT_HANDOFF_DELAY_MS = 350L
+        const val DEFAULT_WAIT_TEXT = "Buat Pesanan"
+        const val MIN_POST_DETECT_DELAY_MS = 0L
+        const val MAX_POST_DETECT_DELAY_MS = 10_000L
+        const val DEFAULT_POST_DETECT_DELAY_MS = 100L
+        const val MIN_WAIT_TIMEOUT_MS = 100L
+        const val MAX_WAIT_TIMEOUT_MS = 60_000L
+        const val DEFAULT_WAIT_TIMEOUT_MS = 5_000L
+        const val MIN_FIXED_DELAY_MS = 0L
+        const val MAX_FIXED_DELAY_MS = 60_000L
+        const val DEFAULT_FIXED_DELAY_MS = 1_000L
+    }
 }
 
 data class ResolvedTarget(
@@ -200,6 +250,16 @@ object ClickSchedule {
     fun parseDurationMs(raw: String): Long? {
         val value = raw.trim().toLongOrNull() ?: return null
         return value.takeIf { it in MIN_DURATION_MS..MAX_DURATION_MS }
+    }
+
+    fun parseT1TapCount(raw: String): Int? {
+        val value = raw.trim().toIntOrNull() ?: return null
+        return value.takeIf { it in SplitConfig.MIN_T1_TAP_COUNT..SplitConfig.MAX_T1_TAP_COUNT }
+    }
+
+    fun parseBoundedLong(raw: String, min: Long, max: Long): Long? {
+        val value = raw.trim().toLongOrNull() ?: return null
+        return value.takeIf { it in min..max }
     }
 
     /**

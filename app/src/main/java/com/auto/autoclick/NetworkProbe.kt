@@ -4,8 +4,6 @@ import android.os.SystemClock
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -14,9 +12,7 @@ import kotlinx.coroutines.withContext
 
 data class ProbeSample(
     val rttMs: Long,
-    val statusCode: Int,
-    val serverDateEpochMs: Long?,
-    val ntpTimeAtMidMs: Long?
+    val statusCode: Int
 )
 
 data class NetworkProbeResult(
@@ -25,19 +21,28 @@ data class NetworkProbeResult(
     val successfulSamples: Int,
     val warmSampleCount: Int,
     val coldOutlierRttMs: Long?,
-    val medianRttMs: Long,
+    val warmMedianRttMs: Long,
     val minRttMs: Long,
     val maxRttMs: Long,
     val jitterMs: Long,
-    val skewMs: Long?,
-    val skewUncertaintyMs: Long?,
-    val isSkewApprox: Boolean,
-    val localOverheadMs: Long,
-    val leadTimeMs: Long
+    val baseMs: Long,
+    val suggestedLeadMs: Long
 ) {
+    fun withBaseMs(newBaseMs: Long): NetworkProbeResult {
+        val safeBase = newBaseMs.coerceAtLeast(0L)
+        return copy(
+            baseMs = safeBase,
+            suggestedLeadMs = NetworkProbe.computeSuggestedLeadMs(
+                baseMs = safeBase,
+                warmMedianRttMs = warmMedianRttMs,
+                jitterMs = jitterMs
+            )
+        )
+    }
+
     fun formatSummary(): String {
         val rttLine = buildString {
-            append("RTT: $medianRttMs ms med · Jitter: $jitterMs ms")
+            append("Warm RTT: $warmMedianRttMs ms med · Jitter: $jitterMs ms")
             if (coldOutlierRttMs != null) {
                 append(" ($warmSampleCount warm, cold ${coldOutlierRttMs}ms)")
             } else {
@@ -45,43 +50,28 @@ data class NetworkProbeResult(
             }
         }
 
-        val skewLine = if (skewMs != null) {
-            val signed = ClickSchedule.formatOffsetMs(skewMs)
-            if (isSkewApprox) {
-                "Skew: $signed (approx ±500ms)"
-            } else {
-                val uncertainty = skewUncertaintyMs ?: 0L
-                "Skew: $signed (±${uncertainty}ms)"
-            }
-        } else {
-            "Skew: unavailable (sync NTP)"
-        }
-
-        val halfRtt = medianRttMs / 2L
-        val positiveSkew = (skewMs ?: 0L).coerceAtLeast(0L)
+        val halfRtt = warmMedianRttMs / 2L
         val halfJitter = jitterMs / 2L
-        val leadLine = "Lead: $leadTimeMs ms ($localOverheadMs + $halfRtt + $positiveSkew + $halfJitter)"
+        val leadLine = "Suggested: $suggestedLeadMs ms ($baseMs + $halfRtt + $halfJitter)"
 
-        return "$rttLine\n$skewLine\n$leadLine"
+        return "$rttLine\n$leadLine"
     }
 }
 
 class NetworkProbe(
     private val sampleCount: Int = DEFAULT_SAMPLE_COUNT,
     private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
-    private val localOverheadMs: Long = DEFAULT_LOCAL_OVERHEAD_MS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime
 ) {
     init {
         require(sampleCount > 0) { "sampleCount must be positive" }
         require(timeoutMs > 0) { "timeoutMs must be positive" }
-        require(localOverheadMs >= 0L) { "localOverheadMs must be non-negative" }
     }
 
     suspend fun probe(
         rawUrl: String,
-        ntpTimeProvider: () -> Long?
+        baseMs: Long = DEFAULT_BASE_LEAD_MS
     ): Result<NetworkProbeResult> = withContext(ioDispatcher) {
         val normalizedUrl = normalizeUrl(rawUrl)
             ?: return@withContext Result.failure(IllegalArgumentException("Enter a valid http(s) URL."))
@@ -92,7 +82,7 @@ class NetworkProbe(
         repeat(sampleCount) {
             coroutineContext.ensureActive()
             try {
-                samples.add(executeHeadRequest(normalizedUrl, ntpTimeProvider))
+                samples.add(executeHeadRequest(normalizedUrl))
             } catch (e: IOException) {
                 lastError = e
             } catch (e: SecurityException) {
@@ -104,7 +94,7 @@ class NetworkProbe(
             url = normalizedUrl,
             samples = samples,
             totalAttempts = sampleCount,
-            localOverheadMs = localOverheadMs
+            baseMs = baseMs
         )
         if (result != null) {
             Result.success(result)
@@ -113,10 +103,7 @@ class NetworkProbe(
         }
     }
 
-    private fun executeHeadRequest(
-        targetUrl: String,
-        ntpTimeProvider: () -> Long?
-    ): ProbeSample {
+    private fun executeHeadRequest(targetUrl: String): ProbeSample {
         val connection = (URL(targetUrl).openConnection() as? HttpURLConnection)
             ?: throw IOException("Unsupported URL protocol.")
 
@@ -134,28 +121,24 @@ class NetworkProbe(
         val endElapsedMs = elapsedRealtimeMs()
         val rttMs = (endElapsedMs - startElapsedMs).coerceAtLeast(0L)
 
-        val dateHeader = connection.getHeaderField("Date")
-        val serverDateEpochMs = parseHttpDateMs(dateHeader)
-        val ntpAtEndMs = ntpTimeProvider()
-        val ntpTimeAtMidMs = ntpAtEndMs?.minus(rttMs / 2L)
-
         // Close streams without calling disconnect() so the HTTP keep-alive pool reuses the socket.
         runCatching { connection.inputStream?.close() }
         runCatching { connection.errorStream?.close() }
 
         return ProbeSample(
             rttMs = rttMs,
-            statusCode = statusCode,
-            serverDateEpochMs = serverDateEpochMs,
-            ntpTimeAtMidMs = ntpTimeAtMidMs
+            statusCode = statusCode
         )
     }
 
     companion object {
         const val DEFAULT_PROBE_URL = "https://shopee.co.id"
-        const val DEFAULT_SAMPLE_COUNT = 5
+        const val DEFAULT_SAMPLE_COUNT = 6
         const val DEFAULT_TIMEOUT_MS = 5_000
-        const val DEFAULT_LOCAL_OVERHEAD_MS = 50L
+        const val DEFAULT_BASE_LEAD_MS = 450L
+        const val MIN_BASE_LEAD_MS = 0L
+        const val MAX_BASE_LEAD_MS = 60_000L
+        val QUICK_LEAD_PRESETS_MS = listOf(450L, 500L, 525L, 550L)
         private const val USER_AGENT = "AutoClickProbe/1.0"
 
         internal fun normalizeUrl(raw: String): String? {
@@ -169,14 +152,16 @@ class NetworkProbe(
             return candidate
         }
 
-        internal fun parseHttpDateMs(header: String?): Long? {
-            if (header.isNullOrBlank()) return null
-            return runCatching {
-                ZonedDateTime.parse(header.trim(), DateTimeFormatter.RFC_1123_DATE_TIME)
-                    .toInstant()
-                    .toEpochMilli()
-            }.getOrNull()
+        internal fun parseBaseLeadMs(raw: String): Long? {
+            val value = raw.trim().toLongOrNull() ?: return null
+            return value.takeIf { it in MIN_BASE_LEAD_MS..MAX_BASE_LEAD_MS }
         }
+
+        internal fun computeSuggestedLeadMs(
+            baseMs: Long,
+            warmMedianRttMs: Long,
+            jitterMs: Long
+        ): Long = baseMs.coerceAtLeast(0L) + (warmMedianRttMs.coerceAtLeast(0L) / 2L) + (jitterMs.coerceAtLeast(0L) / 2L)
 
         internal fun computeMedian(values: List<Long>): Long {
             require(values.isNotEmpty()) { "values must not be empty" }
@@ -193,7 +178,7 @@ class NetworkProbe(
             url: String,
             samples: List<ProbeSample>,
             totalAttempts: Int,
-            localOverheadMs: Long = DEFAULT_LOCAL_OVERHEAD_MS
+            baseMs: Long = DEFAULT_BASE_LEAD_MS
         ): NetworkProbeResult? {
             if (samples.isEmpty()) return null
 
@@ -208,14 +193,16 @@ class NetworkProbe(
             }
 
             val rtts = warmSamples.map { it.rttMs }
-            val medianRttMs = computeMedian(rtts)
-            val minRttMs = rtts.minOrNull() ?: medianRttMs
-            val maxRttMs = rtts.maxOrNull() ?: medianRttMs
+            val warmMedianRttMs = computeMedian(rtts)
+            val minRttMs = rtts.minOrNull() ?: warmMedianRttMs
+            val maxRttMs = rtts.maxOrNull() ?: warmMedianRttMs
             val jitterMs = (maxRttMs - minRttMs).coerceAtLeast(0L)
-
-            val skewEstimate = estimateServerSkew(samples)
-            val positiveSkewMs = (skewEstimate.skewMs ?: 0L).coerceAtLeast(0L)
-            val leadTimeMs = localOverheadMs + (medianRttMs / 2L) + positiveSkewMs + (jitterMs / 2L)
+            val safeBaseMs = baseMs.coerceAtLeast(0L)
+            val suggestedLeadMs = computeSuggestedLeadMs(
+                baseMs = safeBaseMs,
+                warmMedianRttMs = warmMedianRttMs,
+                jitterMs = jitterMs
+            )
 
             return NetworkProbeResult(
                 url = url,
@@ -223,61 +210,13 @@ class NetworkProbe(
                 successfulSamples = samples.size,
                 warmSampleCount = warmSamples.size,
                 coldOutlierRttMs = coldOutlierRttMs,
-                medianRttMs = medianRttMs,
+                warmMedianRttMs = warmMedianRttMs,
                 minRttMs = minRttMs,
                 maxRttMs = maxRttMs,
                 jitterMs = jitterMs,
-                skewMs = skewEstimate.skewMs,
-                skewUncertaintyMs = skewEstimate.uncertaintyMs,
-                isSkewApprox = skewEstimate.isApprox,
-                localOverheadMs = localOverheadMs,
-                leadTimeMs = leadTimeMs
+                baseMs = safeBaseMs,
+                suggestedLeadMs = suggestedLeadMs
             )
-        }
-
-        internal data class SkewEstimate(
-            val skewMs: Long?,
-            val uncertaintyMs: Long?,
-            val isApprox: Boolean
-        )
-
-        internal fun estimateServerSkew(samples: List<ProbeSample>): SkewEstimate {
-            val valid = samples.mapNotNull { sample ->
-                val serverMs = sample.serverDateEpochMs ?: return@mapNotNull null
-                val ntpMidMs = sample.ntpTimeAtMidMs ?: return@mapNotNull null
-                serverMs to ntpMidMs
-            }
-            if (valid.isEmpty()) {
-                return SkewEstimate(skewMs = null, uncertaintyMs = null, isApprox = false)
-            }
-
-            val distinctSeconds = valid.map { it.first }.distinct()
-            if (distinctSeconds.size == 1) {
-                val centerDiffs = valid.map { (serverMs, ntpMidMs) -> (serverMs + 500L) - ntpMidMs }
-                return SkewEstimate(
-                    skewMs = computeMedian(centerDiffs),
-                    uncertaintyMs = 500L,
-                    isApprox = true
-                )
-            }
-
-            // HTTP Date is truncated down to whole seconds: serverMs <= tServer < serverMs + 1000.
-            val lowBound = valid.maxOf { (serverMs, ntpMidMs) -> serverMs - ntpMidMs }
-            val highBound = valid.minOf { (serverMs, ntpMidMs) -> (serverMs + 1_000L) - ntpMidMs }
-            return if (lowBound <= highBound) {
-                SkewEstimate(
-                    skewMs = (lowBound + highBound) / 2L,
-                    uncertaintyMs = ((highBound - lowBound) / 2L).coerceAtLeast(0L),
-                    isApprox = false
-                )
-            } else {
-                val centerDiffs = valid.map { (serverMs, ntpMidMs) -> (serverMs + 500L) - ntpMidMs }
-                SkewEstimate(
-                    skewMs = computeMedian(centerDiffs),
-                    uncertaintyMs = 500L,
-                    isApprox = true
-                )
-            }
         }
     }
 }

@@ -1,6 +1,5 @@
 package com.auto.autoclick
 
-import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -21,98 +20,144 @@ class NetworkProbeTest {
     }
 
     @Test
-    fun parseHttpDateMs_parsesRfc1123Header() {
-        val expected = Instant.parse("2026-12-29T12:00:05Z").toEpochMilli()
-        assertEquals(expected, NetworkProbe.parseHttpDateMs("Tue, 29 Dec 2026 12:00:05 GMT"))
-        assertNull(NetworkProbe.parseHttpDateMs(null))
-        assertNull(NetworkProbe.parseHttpDateMs("not-a-date"))
+    fun parseBaseLeadMs_validatesBounds() {
+        assertEquals(450L, NetworkProbe.parseBaseLeadMs("450"))
+        assertEquals(0L, NetworkProbe.parseBaseLeadMs("0"))
+        assertEquals(60_000L, NetworkProbe.parseBaseLeadMs("60000"))
+        assertNull(NetworkProbe.parseBaseLeadMs("-1"))
+        assertNull(NetworkProbe.parseBaseLeadMs("60001"))
+        assertNull(NetworkProbe.parseBaseLeadMs(""))
+        assertNull(NetworkProbe.parseBaseLeadMs("abc"))
     }
 
     @Test
-    fun computeResult_dropsColdStartOutlierAndComputesLeadTime() {
-        val baseSec = 1_767_000_000_000L
-        // Sample 0 is cold-start handshake outlier (240ms).
-        // Warm samples: 30, 40, 50, 60 -> median=45, min=30, max=60, jitter=30.
-        // All samples share same whole second -> approx +-500ms.
+    fun computeResult_discardsColdRequestAndUsesBasePlusHalfRttPlusHalfJitter() {
+        // 6 sequential HEAD requests: sample 0 is cold TCP/TLS handshake (240ms), discarded.
+        // Remaining 5 warm samples: 30, 40, 50, 60, 70 -> median=50, min=30, max=70, jitter=40.
         val samples = listOf(
-            ProbeSample(rttMs = 240L, statusCode = 200, serverDateEpochMs = baseSec, ntpTimeAtMidMs = baseSec + 400L),
-            ProbeSample(rttMs = 30L, statusCode = 200, serverDateEpochMs = baseSec, ntpTimeAtMidMs = baseSec + 410L),
-            ProbeSample(rttMs = 40L, statusCode = 200, serverDateEpochMs = baseSec, ntpTimeAtMidMs = baseSec + 420L),
-            ProbeSample(rttMs = 50L, statusCode = 200, serverDateEpochMs = baseSec, ntpTimeAtMidMs = baseSec + 430L),
-            ProbeSample(rttMs = 60L, statusCode = 200, serverDateEpochMs = baseSec, ntpTimeAtMidMs = baseSec + 440L)
+            ProbeSample(rttMs = 240L, statusCode = 200),
+            ProbeSample(rttMs = 30L, statusCode = 200),
+            ProbeSample(rttMs = 40L, statusCode = 200),
+            ProbeSample(rttMs = 50L, statusCode = 200),
+            ProbeSample(rttMs = 60L, statusCode = 200),
+            ProbeSample(rttMs = 70L, statusCode = 200)
         )
 
-        val result = NetworkProbe.computeResult("https://shopee.co.id", samples, totalAttempts = 5)
+        val result = NetworkProbe.computeResult(
+            url = "https://shopee.co.id",
+            samples = samples,
+            totalAttempts = 6,
+            baseMs = 450L
+        )
         assertNotNull(result)
         result!!
-        assertEquals(4, result.warmSampleCount)
+        assertEquals(5, result.warmSampleCount)
         assertEquals(240L, result.coldOutlierRttMs)
-        assertEquals(45L, result.medianRttMs)
-        assertEquals(30L, result.jitterMs)
-        assertTrue(result.isSkewApprox)
-        assertEquals(500L, result.skewUncertaintyMs)
-        // center diffs: (baseSec+500) - (baseSec+400..440) = 100, 90, 80, 70, 60 -> median = 80ms
-        assertEquals(80L, result.skewMs)
-        // lead = 50 + (45/2=22) + 80 + (30/2=15) = 167ms
-        assertEquals(167L, result.leadTimeMs)
-        assertTrue(result.formatSummary().contains("approx ±500ms"))
+        assertEquals(50L, result.warmMedianRttMs)
+        assertEquals(30L, result.minRttMs)
+        assertEquals(70L, result.maxRttMs)
+        assertEquals(40L, result.jitterMs)
+        assertEquals(450L, result.baseMs)
+        // suggestedLeadMs = 450 + (50 / 2 = 25) + (40 / 2 = 20) = 495 ms
+        assertEquals(495L, result.suggestedLeadMs)
+
+        val summary = result.formatSummary()
+        assertTrue(summary.contains("Warm RTT: 50 ms med"))
+        assertTrue(summary.contains("Jitter: 40 ms"))
+        assertTrue(summary.contains("5 warm, cold 240ms"))
+        assertTrue(summary.contains("Suggested: 495 ms (450 + 25 + 20)"))
+        assertFalse(summary.contains("Skew"))
     }
 
     @Test
-    fun computeResult_narrowsSkewAcrossSecondBoundary() {
-        val sec0 = 1_767_000_000_000L
-        val sec1 = sec0 + 1_000L
-        // True server skew is +100ms ahead of NTP.
+    fun withBaseMs_recomputesSuggestedLeadWithoutReprobing() {
         val samples = listOf(
-            ProbeSample(rttMs = 120L, statusCode = 200, serverDateEpochMs = sec0, ntpTimeAtMidMs = sec0 + 800L),
-            ProbeSample(rttMs = 40L, statusCode = 200, serverDateEpochMs = sec0, ntpTimeAtMidMs = sec0 + 860L),
-            ProbeSample(rttMs = 40L, statusCode = 200, serverDateEpochMs = sec1, ntpTimeAtMidMs = sec0 + 920L),
-            ProbeSample(rttMs = 40L, statusCode = 200, serverDateEpochMs = sec1, ntpTimeAtMidMs = sec0 + 980L),
-            ProbeSample(rttMs = 40L, statusCode = 200, serverDateEpochMs = sec1, ntpTimeAtMidMs = sec0 + 1_040L)
+            ProbeSample(rttMs = 180L, statusCode = 200),
+            ProbeSample(rttMs = 40L, statusCode = 200),
+            ProbeSample(rttMs = 60L, statusCode = 200)
         )
+        val initial = NetworkProbe.computeResult("https://shopee.co.id", samples, 3, baseMs = 450L)!!
+        // warm: 40, 60 -> median=50, jitter=20 -> 450 + 25 + 10 = 485
+        assertEquals(485L, initial.suggestedLeadMs)
 
-        val result = NetworkProbe.computeResult("https://shopee.co.id", samples, totalAttempts = 5)
-        assertNotNull(result)
-        result!!
-        assertFalse(result.isSkewApprox)
-        // Intersection: low = max(1000 - 920 = 80), high = min(1000 - 860 = 140) -> mid 110, uncertainty 30
-        assertEquals(110L, result.skewMs)
-        assertEquals(30L, result.skewUncertaintyMs)
-        // lead = 50 + 20 + 110 + 0 = 180
-        assertEquals(180L, result.leadTimeMs)
+        val updated = initial.withBaseMs(500L)
+        assertEquals(500L, updated.baseMs)
+        assertEquals(535L, updated.suggestedLeadMs)
     }
 
     @Test
-    fun computeResult_clampsNegativeSkewAndHandlesMissingNtp() {
-        val sec0 = 1_767_000_000_000L
-        val negativeSkewSamples = listOf(
-            ProbeSample(rttMs = 100L, statusCode = 200, serverDateEpochMs = sec0, ntpTimeAtMidMs = sec0 + 700L),
-            ProbeSample(rttMs = 40L, statusCode = 200, serverDateEpochMs = sec0, ntpTimeAtMidMs = sec0 + 720L)
-        )
-        val negResult = NetworkProbe.computeResult("https://shopee.co.id", negativeSkewSamples, 2)!!
-        assertTrue(negResult.skewMs!! < 0L)
-        // Lead ignores negative skew: 50 + (40/2) + 0 + 0 = 70
-        assertEquals(70L, negResult.leadTimeMs)
+    fun computeResult_handlesSingleSuccessfulSample() {
+        val samples = listOf(ProbeSample(rttMs = 60L, statusCode = 200))
+        val result = NetworkProbe.computeResult("https://shopee.co.id", samples, totalAttempts = 6, baseMs = 450L)!!
+        assertNull(result.coldOutlierRttMs)
+        assertEquals(1, result.warmSampleCount)
+        assertEquals(60L, result.warmMedianRttMs)
+        assertEquals(0L, result.jitterMs)
+        // 450 + 30 + 0 = 480
+        assertEquals(480L, result.suggestedLeadMs)
+    }
 
-        val noNtpSamples = listOf(
-            ProbeSample(rttMs = 50L, statusCode = 200, serverDateEpochMs = sec0, ntpTimeAtMidMs = null)
+    @Test
+    fun matchesWaitText_matchesCaseInsensitiveWithoutRequiringClickable() {
+        assertTrue(
+            NodeInspector.matchesWaitText(
+                nodeText = "Buat Pesanan",
+                targetText = "buat pesanan",
+                isEnabled = true,
+                isVisibleToUser = true
+            )
         )
-        val noNtpResult = NetworkProbe.computeResult("https://shopee.co.id", noNtpSamples, 1)!!
-        assertNull(noNtpResult.skewMs)
-        assertNull(noNtpResult.coldOutlierRttMs)
-        assertEquals(75L, noNtpResult.leadTimeMs)
-        assertTrue(noNtpResult.formatSummary().contains("unavailable"))
+        assertTrue(
+            NodeInspector.matchesWaitText(
+                nodeText = "  BUAT PESANAN (1)  ",
+                targetText = "Buat Pesanan",
+                isEnabled = true,
+                isVisibleToUser = true
+            )
+        )
+        assertFalse(
+            NodeInspector.matchesWaitText(
+                nodeText = "Buat Pesanan",
+                targetText = "Buat Pesanan",
+                isEnabled = false,
+                isVisibleToUser = true
+            )
+        )
+        assertFalse(
+            NodeInspector.matchesWaitText(
+                nodeText = "Buat Pesanan",
+                targetText = "Buat Pesanan",
+                isEnabled = true,
+                isVisibleToUser = false
+            )
+        )
+        assertFalse(
+            NodeInspector.matchesWaitText(
+                nodeText = "Klaim Voucher",
+                targetText = "Buat Pesanan",
+                isEnabled = true,
+                isVisibleToUser = true
+            )
+        )
+        assertFalse(
+            NodeInspector.matchesWaitText(
+                nodeText = "Buat Pesanan",
+                targetText = "   ",
+                isEnabled = true,
+                isVisibleToUser = true
+            )
+        )
     }
 
     @Test
     fun inspectedNodeInfo_formatIncludesAllRequiredFields() {
         val info = InspectedNodeInfo(
-            packageName = "com.shopee.id",
-            className = "android.widget.Button",
-            viewIdResourceName = "com.shopee.id:id/btn_buy",
-            text = "Beli Sekarang",
+            packageName = "com.shopee.lite.id",
+            className = "android.widget.TextView",
+            viewIdResourceName = "com.shopee.lite.id:id/btn_order",
+            text = "Buat Pesanan",
             contentDescription = null,
-            isClickable = true,
+            isClickable = false,
             isEnabled = true,
             left = 100,
             top = 1800,
@@ -120,12 +165,12 @@ class NetworkProbeTest {
             bottom = 1920
         )
         val formatted = info.format()
-        assertTrue(formatted.contains("packageName: com.shopee.id"))
-        assertTrue(formatted.contains("className: android.widget.Button"))
-        assertTrue(formatted.contains("viewIdResourceName: com.shopee.id:id/btn_buy"))
-        assertTrue(formatted.contains("text: \"Beli Sekarang\""))
+        assertTrue(formatted.contains("packageName: com.shopee.lite.id"))
+        assertTrue(formatted.contains("className: android.widget.TextView"))
+        assertTrue(formatted.contains("viewIdResourceName: com.shopee.lite.id:id/btn_order"))
+        assertTrue(formatted.contains("text: \"Buat Pesanan\""))
         assertTrue(formatted.contains("contentDescription: null"))
-        assertTrue(formatted.contains("isClickable: true"))
+        assertTrue(formatted.contains("isClickable: false"))
         assertTrue(formatted.contains("isEnabled: true"))
         assertTrue(formatted.contains("boundsInScreen: [100,1800][980,1920] (880x120)"))
     }

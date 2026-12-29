@@ -163,4 +163,18 @@ class ClickScheduleTest {
         val wrapped = ClickSchedule.subtractLeadTime(LocalTime.of(0, 0, 0, 100_000_000), 250L)
         assertEquals(TargetTimeParts("23", "59", "59", "850"), ClickSchedule.toTargetTimeParts(wrapped))
     }
+
+    @Test
+    fun parseSplitBounds_validateTapCountAndDelays() {
+        assertEquals(1, ClickSchedule.parseT1TapCount("1"))
+        assertEquals(5, ClickSchedule.parseT1TapCount("5"))
+        assertNull(ClickSchedule.parseT1TapCount("0"))
+        assertNull(ClickSchedule.parseT1TapCount("6"))
+        assertNull(ClickSchedule.parseT1TapCount("x"))
+
+        assertEquals(350L, ClickSchedule.parseBoundedLong("350", 0L, 30_000L))
+        assertEquals(0L, ClickSchedule.parseBoundedLong("0", 0L, 30_000L))
+        assertNull(ClickSchedule.parseBoundedLong("-5", 0L, 30_000L))
+        assertNull(ClickSchedule.parseBoundedLong("30001", 0L, 30_000L))
+    }
 }
