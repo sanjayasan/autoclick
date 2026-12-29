@@ -5,6 +5,112 @@ import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
+
+data class ScreenBounds(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int
+) {
+    val width: Int
+        get() = (right - left).coerceAtLeast(0)
+
+    val height: Int
+        get() = (bottom - top).coerceAtLeast(0)
+}
+
+data class PriceCandidate(
+    val rawText: String,
+    val amount: Long,
+    val bounds: ScreenBounds
+)
+
+data class CheckoutSnapshot(
+    val hasWatchButton: Boolean,
+    val buttonBounds: ScreenBounds?,
+    val isLoading: Boolean,
+    val selectedPrice: PriceCandidate?
+)
+
+enum class WaitTextDecision {
+    WAIT_BUTTON,
+    WAIT_PRICE,
+    READY,
+    ABORT_PRICE_TOO_HIGH
+}
+
+data class WaitTextEvaluation(
+    val decision: WaitTextDecision,
+    val observedPrice: Long? = null
+)
+
+class PriceWaitTracker(
+    private val waitPrice: Boolean,
+    private val maxPriceRp: Long?,
+    private val confirmIntervalMs: Long = NodeInspector.PRICE_TOO_HIGH_CONFIRM_INTERVAL_MS,
+    private val requiredConsecutiveChecks: Int = NodeInspector.PRICE_TOO_HIGH_CONSECUTIVE_REQUIRED
+) {
+    private var consecutiveTooHighCount = 0
+    private var lastTooHighElapsedMs = 0L
+
+    fun evaluate(snapshot: CheckoutSnapshot, elapsedMs: Long): WaitTextEvaluation {
+        if (!snapshot.hasWatchButton) {
+            resetTooHigh()
+            return WaitTextEvaluation(WaitTextDecision.WAIT_BUTTON)
+        }
+
+        if (!waitPrice) {
+            resetTooHigh()
+            return if (snapshot.isLoading) {
+                WaitTextEvaluation(WaitTextDecision.WAIT_BUTTON)
+            } else {
+                WaitTextEvaluation(WaitTextDecision.READY)
+            }
+        }
+
+        if (snapshot.isLoading) {
+            resetTooHigh()
+            return WaitTextEvaluation(WaitTextDecision.WAIT_PRICE)
+        }
+
+        val price = snapshot.selectedPrice?.amount
+        if (price == null || price <= 0L) {
+            resetTooHigh()
+            return WaitTextEvaluation(WaitTextDecision.WAIT_PRICE, observedPrice = price)
+        }
+
+        if (maxPriceRp == null || price <= maxPriceRp) {
+            resetTooHigh()
+            return WaitTextEvaluation(WaitTextDecision.READY, observedPrice = price)
+        }
+
+        // Price is > 0 and exceeds maxPriceRp: require consecutive confirmation ~150ms apart.
+        if (consecutiveTooHighCount == 0) {
+            consecutiveTooHighCount = 1
+            lastTooHighElapsedMs = elapsedMs
+            return WaitTextEvaluation(WaitTextDecision.WAIT_PRICE, observedPrice = price)
+        }
+
+        if (elapsedMs - lastTooHighElapsedMs >= confirmIntervalMs) {
+            consecutiveTooHighCount++
+            lastTooHighElapsedMs = elapsedMs
+            if (consecutiveTooHighCount >= requiredConsecutiveChecks) {
+                return WaitTextEvaluation(WaitTextDecision.ABORT_PRICE_TOO_HIGH, observedPrice = price)
+            }
+        }
+
+        return WaitTextEvaluation(WaitTextDecision.WAIT_PRICE, observedPrice = price)
+    }
+
+    private fun resetTooHigh() {
+        consecutiveTooHighCount = 0
+        lastTooHighElapsedMs = 0L
+    }
+}
+
 data class InspectedNodeInfo(
     val packageName: String?,
     val className: String?,
@@ -46,8 +152,22 @@ data class InspectedNodeInfo(
 
 object NodeInspector {
     const val SHOPEE_LITE_PACKAGE = "com.shopee.lite.id"
+    const val LOADING_KEYWORD = "memuat"
+    const val PRICE_TOO_HIGH_CONFIRM_INTERVAL_MS = 150L
+    const val PRICE_TOO_HIGH_CONSECUTIVE_REQUIRED = 2
+
+    private const val PRICE_RIGHT_PADDING_PX = 60
+    private const val PRICE_TOP_PADDING_PX = 100
+    private const val PRICE_BOTTOM_PADDING_PX = 120
     private const val MAX_TRAVERSAL_DEPTH = 64
-    private const val MAX_VISITED_NODES = 2_000
+    private const val MAX_VISITED_NODES = 4_000
+
+    private val RUPIAH_PRICE_REGEX = Regex("^Rp\\s?[\\d.]+$", RegexOption.IGNORE_CASE)
+
+    private val RUPIAH_FORMATTER: ThreadLocal<DecimalFormat> = ThreadLocal.withInitial {
+        val symbols = DecimalFormatSymbols(Locale.US).apply { groupingSeparator = '.' }
+        DecimalFormat("#,##0", symbols)
+    }
 
     /**
      * Returns true when a node matches [targetText] (case-insensitive substring),
@@ -67,17 +187,77 @@ object NodeInspector {
         return nodeText.contains(needle, ignoreCase = true)
     }
 
+    internal fun containsLoadingKeyword(
+        nodeText: String?,
+        contentDescription: String?,
+        isVisibleToUser: Boolean
+    ): Boolean {
+        if (!isVisibleToUser) return false
+        return nodeText?.contains(LOADING_KEYWORD, ignoreCase = true) == true ||
+            contentDescription?.contains(LOADING_KEYWORD, ignoreCase = true) == true
+    }
+
+    internal fun isTextViewClass(className: String?): Boolean {
+        return className?.endsWith("TextView") == true
+    }
+
     /**
-     * Searches interactive accessibility windows scoped to [targetPackage] for a visible,
-     * enabled node matching [targetText] (case-insensitive), ignoring accessibility overlays.
+     * Parses a trimmed Shopee Lite rupiah label matching `^Rp\s?[\d.]+$` (case-insensitive)
+     * into a numeric Long (e.g., "Rp52.000" -> 52000L, "Rp0" -> 0L). Returns null for non-matching
+     * labels such as "Hemat Rp10.000" or labels with no digits.
      */
-    fun findTextInPackage(
+    internal fun parseRupiahPrice(rawText: String?): Long? {
+        val trimmed = rawText?.trim().orEmpty()
+        if (trimmed.isEmpty() || !RUPIAH_PRICE_REGEX.matches(trimmed)) {
+            return null
+        }
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.isEmpty()) return null
+        return digits.toLongOrNull()
+    }
+
+    internal fun formatRupiah(amount: Long): String {
+        val safeAmount = amount.coerceAtLeast(0L)
+        return "Rp" + RUPIAH_FORMATTER.get()!!.format(safeAmount)
+    }
+
+    internal fun isInBottomBarPriceStrip(
+        nodeBounds: ScreenBounds,
+        buttonBounds: ScreenBounds
+    ): Boolean {
+        return nodeBounds.right <= buttonBounds.left + PRICE_RIGHT_PADDING_PX &&
+            nodeBounds.top >= buttonBounds.top - PRICE_TOP_PADDING_PX &&
+            nodeBounds.bottom <= buttonBounds.bottom + PRICE_BOTTOM_PADDING_PX
+    }
+
+    internal fun selectBottomBarPrice(
+        candidates: List<PriceCandidate>,
+        buttonBounds: ScreenBounds?
+    ): PriceCandidate? {
+        if (buttonBounds == null || candidates.isEmpty()) return null
+        return candidates
+            .filter { isInBottomBarPriceStrip(it.bounds, buttonBounds) }
+            .maxByOrNull { it.bounds.height }
+    }
+
+    /**
+     * Scans ALL interactive accessibility windows belonging to [targetPackage] (ignoring
+     * accessibility overlays) to capture:
+     * - whether the watch button text is visible & enabled and its bounds (picking bottom-most if duplicated),
+     * - whether any visible node in any window of [targetPackage] contains "memuat",
+     * - the bold bottom-bar total price TextView beside the watch button when candidates are present.
+     */
+    fun scanCheckoutWindows(
         windows: List<AccessibilityWindowInfo>,
         targetPackage: String,
-        targetText: String
-    ): Boolean {
+        targetText: String,
+        collectPrices: Boolean
+    ): CheckoutSnapshot {
         val needle = targetText.trim()
-        if (needle.isEmpty()) return false
+        val state = CheckoutScanState(
+            needle = needle,
+            collectPrices = collectPrices
+        )
 
         for (window in windows) {
             if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
@@ -90,7 +270,47 @@ object NodeInspector {
                     continue
                 }
                 val visited = IntArray(1)
-                if (searchTextRecursive(root, needle, 0, visited)) {
+                scanCheckoutRecursive(root, depth = 0, visited = visited, state = state)
+            } finally {
+                recycleCompat(root)
+            }
+        }
+
+        val btnBounds = state.buttonBounds
+        val selectedPrice = if (collectPrices) {
+            selectBottomBarPrice(state.priceCandidates, btnBounds)
+        } else {
+            null
+        }
+
+        return CheckoutSnapshot(
+            hasWatchButton = btnBounds != null,
+            buttonBounds = btnBounds,
+            isLoading = state.isLoading,
+            selectedPrice = selectedPrice
+        )
+    }
+
+    /**
+     * Checks whether any visible node in any window belonging to [targetPackage]
+     * contains the loading keyword ("memuat", case-insensitive).
+     */
+    fun hasLoadingTextInPackage(
+        windows: List<AccessibilityWindowInfo>,
+        targetPackage: String
+    ): Boolean {
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                if (root.packageName?.toString() != targetPackage) {
+                    continue
+                }
+                val visited = IntArray(1)
+                if (searchLoadingRecursive(root, depth = 0, visited = visited)) {
                     return true
                 }
             } finally {
@@ -100,9 +320,81 @@ object NodeInspector {
         return false
     }
 
-    private fun searchTextRecursive(
+    private class CheckoutScanState(
+        val needle: String,
+        val collectPrices: Boolean,
+        var buttonBounds: ScreenBounds? = null,
+        var isLoading: Boolean = false,
+        val priceCandidates: MutableList<PriceCandidate> = mutableListOf(),
+        val rect: Rect = Rect()
+    )
+
+    private fun scanCheckoutRecursive(
         node: AccessibilityNodeInfo,
-        needle: String,
+        depth: Int,
+        visited: IntArray,
+        state: CheckoutScanState
+    ) {
+        if (depth > MAX_TRAVERSAL_DEPTH || visited[0] >= MAX_VISITED_NODES) {
+            return
+        }
+        visited[0]++
+
+        if (!node.isVisibleToUser) {
+            return
+        }
+
+        val textStr = node.text?.toString()
+        val descStr = node.contentDescription?.toString()
+
+        if (!state.isLoading && containsLoadingKeyword(textStr, descStr, isVisibleToUser = true)) {
+            state.isLoading = true
+        }
+
+        if (state.needle.isNotEmpty() && matchesWaitText(
+                nodeText = textStr,
+                targetText = state.needle,
+                isEnabled = node.isEnabled,
+                isVisibleToUser = true
+            )
+        ) {
+            node.getBoundsInScreen(state.rect)
+            val bounds = ScreenBounds(state.rect.left, state.rect.top, state.rect.right, state.rect.bottom)
+            val current = state.buttonBounds
+            if (current == null || bounds.bottom >= current.bottom) {
+                state.buttonBounds = bounds
+            }
+        }
+
+        if (state.collectPrices && isTextViewClass(node.className?.toString())) {
+            val parsedAmount = parseRupiahPrice(textStr)
+            if (parsedAmount != null) {
+                node.getBoundsInScreen(state.rect)
+                val bounds = ScreenBounds(state.rect.left, state.rect.top, state.rect.right, state.rect.bottom)
+                state.priceCandidates.add(
+                    PriceCandidate(
+                        rawText = textStr!!.trim(),
+                        amount = parsedAmount,
+                        bounds = bounds
+                    )
+                )
+            }
+        }
+
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (visited[0] >= MAX_VISITED_NODES) break
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            try {
+                scanCheckoutRecursive(child, depth + 1, visited, state)
+            } finally {
+                recycleCompat(child)
+            }
+        }
+    }
+
+    private fun searchLoadingRecursive(
+        node: AccessibilityNodeInfo,
         depth: Int,
         visited: IntArray
     ): Boolean {
@@ -115,11 +407,10 @@ object NodeInspector {
             return false
         }
 
-        if (matchesWaitText(
+        if (containsLoadingKeyword(
                 nodeText = node.text?.toString(),
-                targetText = needle,
-                isEnabled = node.isEnabled,
-                isVisibleToUser = node.isVisibleToUser
+                contentDescription = node.contentDescription?.toString(),
+                isVisibleToUser = true
             )
         ) {
             return true
@@ -130,7 +421,7 @@ object NodeInspector {
             if (visited[0] >= MAX_VISITED_NODES) break
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
             try {
-                if (searchTextRecursive(child, needle, depth + 1, visited)) {
+                if (searchLoadingRecursive(child, depth + 1, visited)) {
                     return true
                 }
             } finally {

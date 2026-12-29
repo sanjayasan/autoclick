@@ -36,6 +36,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textview.MaterialTextView
 import java.time.LocalTime
@@ -91,7 +92,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
     private sealed class SplitOutcome {
         data class Completed(val totalTaps: Int) : SplitOutcome()
-        data class TimedOut(val watchText: String) : SplitOutcome()
+        data class AbortedPriceTooHigh(val priceRp: Long) : SplitOutcome()
+        data class TimedOut(val watchText: String, val waitingForPrice: Boolean) : SplitOutcome()
     }
 
     private var windowManager: WindowManager? = null
@@ -202,6 +204,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var splitModeFixedDelayButton: MaterialButton? = null
     private var splitWaitTextGroup: View? = null
     private var splitWaitTextInput: EditText? = null
+    private var splitWaitPriceCheckbox: MaterialCheckBox? = null
+    private var splitMaxPriceInput: EditText? = null
     private var splitPostDetectInput: EditText? = null
     private var splitTimeoutInput: EditText? = null
     private var splitFixedDelayGroup: View? = null
@@ -463,6 +467,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
         splitModeFixedDelayButton = root.findViewById(R.id.splitModeFixedDelayButton)
         splitWaitTextGroup = root.findViewById(R.id.splitWaitTextGroup)
         splitWaitTextInput = root.findViewById(R.id.splitWaitTextInput)
+        splitWaitPriceCheckbox = root.findViewById(R.id.splitWaitPriceCheckbox)
+        splitMaxPriceInput = root.findViewById(R.id.splitMaxPriceInput)
         splitPostDetectInput = root.findViewById(R.id.splitPostDetectInput)
         splitTimeoutInput = root.findViewById(R.id.splitTimeoutInput)
         splitFixedDelayGroup = root.findViewById(R.id.splitFixedDelayGroup)
@@ -543,6 +549,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
         splitModeFixedDelayButton = null
         splitWaitTextGroup = null
         splitWaitTextInput = null
+        splitWaitPriceCheckbox = null
+        splitMaxPriceInput = null
         splitPostDetectInput = null
         splitTimeoutInput = null
         splitFixedDelayGroup = null
@@ -591,6 +599,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
             val waitText = prefs.getString(KEY_SPLIT_WAIT_TEXT, SplitConfig.DEFAULT_WAIT_TEXT)
                 ?: SplitConfig.DEFAULT_WAIT_TEXT
+            val waitPrice = prefs.getBoolean(KEY_SPLIT_WAIT_PRICE, SplitConfig.DEFAULT_WAIT_PRICE)
+            val maxPriceText = if (prefs.contains(KEY_SPLIT_MAX_PRICE_RP)) {
+                val savedMaxPrice = prefs.getLong(KEY_SPLIT_MAX_PRICE_RP, 0L)
+                if (savedMaxPrice in SplitConfig.MIN_MAX_PRICE_RP..SplitConfig.MAX_MAX_PRICE_RP) {
+                    savedMaxPrice.toString()
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
             val postDetectMs = prefs.getLong(KEY_SPLIT_POST_DETECT_MS, SplitConfig.DEFAULT_POST_DETECT_DELAY_MS)
                 .coerceIn(SplitConfig.MIN_POST_DETECT_DELAY_MS, SplitConfig.MAX_POST_DETECT_DELAY_MS)
             val timeoutMs = prefs.getLong(KEY_SPLIT_TIMEOUT_MS, SplitConfig.DEFAULT_WAIT_TIMEOUT_MS)
@@ -602,9 +621,12 @@ class AutoClickAccessibilityService : AccessibilityService() {
             splitT1IntervalInput?.setText(t1Interval.toString())
             splitHandoffInput?.setText(handoffMs.toString())
             splitWaitTextInput?.setText(waitText)
+            splitWaitPriceCheckbox?.isChecked = waitPrice
+            splitMaxPriceInput?.setText(maxPriceText)
             splitPostDetectInput?.setText(postDetectMs.toString())
             splitTimeoutInput?.setText(timeoutMs.toString())
             splitFixedDelayInput?.setText(fixedDelayMs.toString())
+            updateWaitPriceInputState()
         } finally {
             isLoadingPrefs = false
         }
@@ -894,6 +916,32 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 }
             }
         }
+        splitWaitPriceCheckbox?.setOnCheckedChangeListener { _, isChecked ->
+            if (!isLoadingPrefs) {
+                if (!isChecked) {
+                    clearInputFocusAndRestoreFlags()
+                }
+                prefs.edit().putBoolean(KEY_SPLIT_WAIT_PRICE, isChecked).apply()
+            }
+            updateWaitPriceInputState()
+        }
+        splitMaxPriceInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val raw = editable?.toString().orEmpty().trim()
+                if (raw.isEmpty()) {
+                    prefs.edit().remove(KEY_SPLIT_MAX_PRICE_RP).apply()
+                } else {
+                    val value = ClickSchedule.parseBoundedLong(
+                        raw,
+                        SplitConfig.MIN_MAX_PRICE_RP,
+                        SplitConfig.MAX_MAX_PRICE_RP
+                    ) ?: return@doAfterTextChanged
+                    prefs.edit().putLong(KEY_SPLIT_MAX_PRICE_RP, value).apply()
+                }
+            }
+        }
         splitPostDetectInput?.let { input ->
             installInputFocusHandling(input)
             input.doAfterTextChanged { editable ->
@@ -943,6 +991,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         splitT1IntervalInput,
         splitHandoffInput,
         splitWaitTextInput,
+        splitMaxPriceInput,
         splitPostDetectInput,
         splitTimeoutInput,
         splitFixedDelayInput,
@@ -2054,29 +2103,75 @@ class AutoClickAccessibilityService : AccessibilityService() {
         postSplitStage(runToken, SplitStage.WAITING_T3)
         if (config.t2ToT3Mode == T2ToT3Mode.WAIT_TEXT) {
             val deadlineElapsedMs = SystemClock.elapsedRealtime() + config.waitTimeoutMs
-            var detected = false
+            val tracker = PriceWaitTracker(
+                waitPrice = config.waitPrice,
+                maxPriceRp = config.maxPriceRp
+            )
+            var currentWaitStage = SplitStage.WAITING_T3
+            var ready = false
+
             while (kotlinx.coroutines.currentCoroutineContext().isActive) {
                 val currentWindows = runCatching { windows }.getOrNull().orEmpty()
-                if (NodeInspector.findTextInPackage(
-                        windows = currentWindows,
-                        targetPackage = NodeInspector.SHOPEE_LITE_PACKAGE,
-                        targetText = config.waitText
-                    )
-                ) {
-                    detected = true
-                    break
+                val snapshot = NodeInspector.scanCheckoutWindows(
+                    windows = currentWindows,
+                    targetPackage = NodeInspector.SHOPEE_LITE_PACKAGE,
+                    targetText = config.waitText,
+                    collectPrices = config.waitPrice
+                )
+                val evaluation = tracker.evaluate(snapshot, SystemClock.elapsedRealtime())
+
+                when (evaluation.decision) {
+                    WaitTextDecision.WAIT_BUTTON -> {
+                        if (currentWaitStage != SplitStage.WAITING_T3) {
+                            currentWaitStage = SplitStage.WAITING_T3
+                            postSplitStage(runToken, SplitStage.WAITING_T3)
+                        }
+                    }
+
+                    WaitTextDecision.WAIT_PRICE -> {
+                        if (currentWaitStage != SplitStage.WAITING_PRICE) {
+                            currentWaitStage = SplitStage.WAITING_PRICE
+                            postSplitStage(runToken, SplitStage.WAITING_PRICE)
+                        }
+                    }
+
+                    WaitTextDecision.ABORT_PRICE_TOO_HIGH -> {
+                        return SplitOutcome.AbortedPriceTooHigh(evaluation.observedPrice ?: 0L)
+                    }
+
+                    WaitTextDecision.READY -> {
+                        if (config.postDetectDelayMs > 0L) {
+                            delay(config.postDetectDelayMs)
+                            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return null
+                            val postDelayWindows = runCatching { windows }.getOrNull().orEmpty()
+                            val loadingReappeared = NodeInspector.hasLoadingTextInPackage(
+                                windows = postDelayWindows,
+                                targetPackage = NodeInspector.SHOPEE_LITE_PACKAGE
+                            )
+                            if (loadingReappeared) {
+                                if (SystemClock.elapsedRealtime() >= deadlineElapsedMs) {
+                                    break
+                                }
+                                delay(SPLIT_WAIT_POLL_MS)
+                                continue
+                            }
+                        }
+                        ready = true
+                        break
+                    }
                 }
+
                 if (SystemClock.elapsedRealtime() >= deadlineElapsedMs) {
                     break
                 }
                 delay(SPLIT_WAIT_POLL_MS)
             }
             if (!kotlinx.coroutines.currentCoroutineContext().isActive) return null
-            if (!detected) {
-                return SplitOutcome.TimedOut(config.waitText)
-            }
-            if (config.postDetectDelayMs > 0L) {
-                delay(config.postDetectDelayMs)
+            if (!ready) {
+                return SplitOutcome.TimedOut(
+                    watchText = config.waitText,
+                    waitingForPrice = currentWaitStage == SplitStage.WAITING_PRICE
+                )
             }
         } else {
             if (config.fixedDelayMs > 0L) {
@@ -2136,6 +2231,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
             return null
         }
         val waitText = splitWaitTextInput?.text?.toString().orEmpty().trim()
+        val waitPrice = splitWaitPriceCheckbox?.isChecked ?: SplitConfig.DEFAULT_WAIT_PRICE
+        val maxPriceRaw = splitMaxPriceInput?.text?.toString().orEmpty().trim()
+        val parsedMaxPriceRp: Long? = if (maxPriceRaw.isEmpty()) {
+            null
+        } else {
+            ClickSchedule.parseBoundedLong(
+                maxPriceRaw,
+                SplitConfig.MIN_MAX_PRICE_RP,
+                SplitConfig.MAX_MAX_PRICE_RP
+            )
+        }
         val postDetectDelayMs = ClickSchedule.parseBoundedLong(
             splitPostDetectInput?.text?.toString().orEmpty(),
             SplitConfig.MIN_POST_DETECT_DELAY_MS,
@@ -2155,6 +2261,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         if (splitT2ToT3Mode == T2ToT3Mode.WAIT_TEXT) {
             if (waitText.isEmpty()) {
                 showStatusError(getString(R.string.overlay_status_invalid_split_watch_text))
+                return null
+            }
+            if (waitPrice && maxPriceRaw.isNotEmpty() && parsedMaxPriceRp == null) {
+                showStatusError(getString(R.string.overlay_status_invalid_split_max_price))
                 return null
             }
             if (postDetectDelayMs == null) {
@@ -2178,6 +2288,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
             handoffDelayMs = handoffDelayMs,
             t2ToT3Mode = splitT2ToT3Mode,
             waitText = waitText.ifEmpty { SplitConfig.DEFAULT_WAIT_TEXT },
+            waitPrice = waitPrice,
+            maxPriceRp = parsedMaxPriceRp,
             postDetectDelayMs = postDetectDelayMs ?: SplitConfig.DEFAULT_POST_DETECT_DELAY_MS,
             waitTimeoutMs = waitTimeoutMs ?: SplitConfig.DEFAULT_WAIT_TIMEOUT_MS,
             fixedDelayMs = fixedDelayMs ?: SplitConfig.DEFAULT_FIXED_DELAY_MS
@@ -2185,16 +2297,22 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     private fun persistSplitConfig(config: SplitConfig) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putInt(KEY_SPLIT_T1_COUNT, config.t1TapCount)
             .putLong(KEY_SPLIT_T1_INTERVAL_MS, config.t1IntervalMs)
             .putLong(KEY_SPLIT_HANDOFF_MS, config.handoffDelayMs)
             .putString(KEY_SPLIT_T2_T3_MODE, config.t2ToT3Mode.name)
             .putString(KEY_SPLIT_WAIT_TEXT, config.waitText)
+            .putBoolean(KEY_SPLIT_WAIT_PRICE, config.waitPrice)
             .putLong(KEY_SPLIT_POST_DETECT_MS, config.postDetectDelayMs)
             .putLong(KEY_SPLIT_TIMEOUT_MS, config.waitTimeoutMs)
             .putLong(KEY_SPLIT_FIXED_DELAY_MS, config.fixedDelayMs)
-            .apply()
+        if (config.maxPriceRp != null) {
+            editor.putLong(KEY_SPLIT_MAX_PRICE_RP, config.maxPriceRp)
+        } else {
+            editor.remove(KEY_SPLIT_MAX_PRICE_RP)
+        }
+        editor.apply()
     }
 
     private fun dispatchTap(x: Float, y: Float, strokeDurationMs: Long): Boolean {
@@ -2264,9 +2382,22 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 lastStatusIsError = false
             }
 
+            is SplitOutcome.AbortedPriceTooHigh -> {
+                splitStage = SplitStage.ABORTED
+                lastStatusMessage = getString(
+                    R.string.overlay_status_split_abort_price,
+                    NodeInspector.formatRupiah(outcome.priceRp)
+                )
+                lastStatusIsError = true
+            }
+
             is SplitOutcome.TimedOut -> {
                 splitStage = SplitStage.TIMED_OUT
-                lastStatusMessage = getString(R.string.overlay_status_split_timeout, outcome.watchText)
+                lastStatusMessage = if (outcome.waitingForPrice) {
+                    getString(R.string.overlay_status_split_timeout_price)
+                } else {
+                    getString(R.string.overlay_status_split_timeout, outcome.watchText)
+                }
                 lastStatusIsError = true
             }
         }
@@ -2395,6 +2526,18 @@ class AutoClickAccessibilityService : AccessibilityService() {
                             }
                         }
 
+                        SplitStage.WAITING_PRICE -> {
+                            val maxPrice = cfg?.maxPriceRp
+                            if (maxPrice != null) {
+                                getString(
+                                    R.string.overlay_status_split_wait_price_max,
+                                    NodeInspector.formatRupiah(maxPrice)
+                                )
+                            } else {
+                                getString(R.string.overlay_status_split_wait_price)
+                            }
+                        }
+
                         else -> getString(R.string.overlay_status_running, tapsDispatched.get())
                     }
                 } else if (activeRunMode == ClickMode.SINGLE) {
@@ -2456,9 +2599,20 @@ class AutoClickAccessibilityService : AccessibilityService() {
         splitFixedDelayGroup?.visibility = if (splitT2ToT3Mode == T2ToT3Mode.FIXED_DELAY) View.VISIBLE else View.GONE
     }
 
+    private fun updateWaitPriceInputState() {
+        val isIdle = runPhase == RunPhase.IDLE
+        val waitPriceEnabled = splitWaitPriceCheckbox?.isChecked ?: SplitConfig.DEFAULT_WAIT_PRICE
+        splitMaxPriceInput?.let { input ->
+            input.isEnabled = isIdle && waitPriceEnabled
+            input.alpha = if (waitPriceEnabled) 1.0f else 0.5f
+        }
+    }
+
     private fun updateRunUi() {
         val isIdle = runPhase == RunPhase.IDLE
         allInputs().forEach { it.isEnabled = isIdle }
+        splitWaitPriceCheckbox?.isEnabled = isIdle
+        updateWaitPriceInputState()
         modeSingleButton?.isEnabled = isIdle
         modeRepeatButton?.isEnabled = isIdle
         modeSplitButton?.isEnabled = isIdle
@@ -2508,6 +2662,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 SplitStage.HANDOFF -> Triple(COLOR_AMBER, R.string.overlay_pill_split_handoff, COLOR_AMBER)
                 SplitStage.T2 -> Triple(COLOR_GREEN, R.string.overlay_pill_split_t2, COLOR_GREEN)
                 SplitStage.WAITING_T3 -> Triple(COLOR_AMBER, R.string.overlay_pill_split_wait, COLOR_AMBER)
+                SplitStage.WAITING_PRICE -> Triple(COLOR_AMBER, R.string.overlay_pill_split_price, COLOR_AMBER)
                 else -> Triple(COLOR_GREEN, R.string.overlay_pill_running, COLOR_GREEN)
             }
 
@@ -2532,6 +2687,16 @@ class AutoClickAccessibilityService : AccessibilityService() {
                 COLOR_GREEN,
                 R.string.overlay_pill_split_done,
                 COLOR_GREEN
+            )
+
+            splitStage == SplitStage.ABORTED -> Triple(
+                collapsedStateLabel?.let {
+                    MaterialColors.getColor(it, androidx.appcompat.R.attr.colorError)
+                } ?: Color.RED,
+                R.string.overlay_pill_split_abort,
+                collapsedStateLabel?.let {
+                    MaterialColors.getColor(it, androidx.appcompat.R.attr.colorError)
+                } ?: Color.RED
             )
 
             splitStage == SplitStage.TIMED_OUT -> Triple(
@@ -2805,6 +2970,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
         private const val KEY_SPLIT_HANDOFF_MS = "split_handoff_ms"
         private const val KEY_SPLIT_T2_T3_MODE = "split_t2_t3_mode"
         private const val KEY_SPLIT_WAIT_TEXT = "split_wait_text"
+        private const val KEY_SPLIT_WAIT_PRICE = "split_wait_price"
+        private const val KEY_SPLIT_MAX_PRICE_RP = "split_max_price_rp"
         private const val KEY_SPLIT_POST_DETECT_MS = "split_post_detect_ms"
         private const val KEY_SPLIT_TIMEOUT_MS = "split_timeout_ms"
         private const val KEY_SPLIT_FIXED_DELAY_MS = "split_fixed_delay_ms"

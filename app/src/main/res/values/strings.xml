@@ -81,6 +81,9 @@
     <string name="overlay_split_fixed_delay_mode">Fixed Delay</string>
     <string name="overlay_split_watch_text_label">Watch text (com.shopee.lite.id)</string>
     <string name="overlay_split_watch_text_default">Buat Pesanan</string>
+    <string name="overlay_split_wait_price_toggle">Wait price</string>
+    <string name="overlay_split_max_price_label">Max Rp</string>
+    <string name="overlay_split_max_price_hint">Any</string>
     <string name="overlay_split_post_detect_label">Post-detect (ms)</string>
     <string name="overlay_split_timeout_label">Timeout (ms)</string>
     <string name="overlay_split_fixed_delay_label">T2&#8594;T3 delay (ms)</string>
@@ -98,6 +101,7 @@
     <string name="overlay_status_invalid_split_interval">T1 interval must be 10&#8211;5,000 ms.</string>
     <string name="overlay_status_invalid_split_handoff">Handoff delay must be 0&#8211;30,000 ms.</string>
     <string name="overlay_status_invalid_split_watch_text">Enter watch text for T2&#8594;T3.</string>
+    <string name="overlay_status_invalid_split_max_price">Max Rp must be blank or at least 1.</string>
     <string name="overlay_status_invalid_split_post_detect">Post-detect delay must be 0&#8211;10,000 ms.</string>
     <string name="overlay_status_invalid_split_timeout">Timeout must be 100&#8211;60,000 ms.</string>
     <string name="overlay_status_invalid_split_fixed_delay">Fixed delay must be 0&#8211;60,000 ms.</string>
@@ -113,9 +117,13 @@
     <string name="overlay_status_split_handoff">Handoff &#183; Waiting %1$d ms</string>
     <string name="overlay_status_split_t2">T2 &#183; Firing Enter</string>
     <string name="overlay_status_split_wait_text">Waiting T3 &#183; \"%1$s\"</string>
+    <string name="overlay_status_split_wait_price">Waiting T3 &#183; Price</string>
+    <string name="overlay_status_split_wait_price_max">Waiting T3 &#183; Price &#8804; %1$s</string>
     <string name="overlay_status_split_wait_fixed">Waiting T3 &#183; Fixed %1$d ms</string>
     <string name="overlay_status_split_done">Done &#183; Split complete (%1$d taps)</string>
+    <string name="overlay_status_split_abort_price">Price too high (%1$s)</string>
     <string name="overlay_status_split_timeout">Timed out waiting for %1$s</string>
+    <string name="overlay_status_split_timeout_price">Timed out waiting for price</string>
     <string name="overlay_status_done">Done &#183; %1$d taps dispatched</string>
     <string name="overlay_status_done_single">Done &#183; 1 tap dispatched</string>
     <string name="overlay_status_stopped">Stopped &#183; %1$d taps dispatched</string>
@@ -131,8 +139,10 @@
     <string name="overlay_pill_split_handoff">HND</string>
     <string name="overlay_pill_split_t2">T2</string>
     <string name="overlay_pill_split_wait">W:T3</string>
+    <string name="overlay_pill_split_price">PRICE</string>
     <string name="overlay_pill_split_done">DONE</string>
-    <string name="overlay_pill_split_timeout">TOUT</string>
+    <string name="overlay_pill_split_abort">ABORT</string>
+    <string name="overlay_pill_split_timeout">TIMEOUT</string>
     <string name="overlay_pill_start_action">Start</string>
     <string name="overlay_pill_stop_action">Stop</string>
 

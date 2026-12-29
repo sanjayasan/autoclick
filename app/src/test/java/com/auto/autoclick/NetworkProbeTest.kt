@@ -174,4 +174,118 @@ class NetworkProbeTest {
         assertTrue(formatted.contains("isEnabled: true"))
         assertTrue(formatted.contains("boundsInScreen: [100,1800][980,1920] (880x120)"))
     }
+
+    @Test
+    fun parseAndFormatRupiahPrice_handlesShopeeFormatsAndIgnoresDiscounts() {
+        assertEquals(52_000L, NodeInspector.parseRupiahPrice("Rp52.000"))
+        assertEquals(52_000L, NodeInspector.parseRupiahPrice("  rp 52.000  "))
+        assertEquals(0L, NodeInspector.parseRupiahPrice("Rp0"))
+        assertEquals(1_250_000L, NodeInspector.parseRupiahPrice("Rp1.250.000"))
+        assertNull(NodeInspector.parseRupiahPrice("Hemat Rp10.000"))
+        assertNull(NodeInspector.parseRupiahPrice("Total Rp52.000"))
+        assertNull(NodeInspector.parseRupiahPrice("Rp..."))
+        assertNull(NodeInspector.parseRupiahPrice("Rp"))
+        assertNull(NodeInspector.parseRupiahPrice(null))
+
+        assertEquals("Rp0", NodeInspector.formatRupiah(0L))
+        assertEquals("Rp52.000", NodeInspector.formatRupiah(52_000L))
+        assertEquals("Rp1.250.000", NodeInspector.formatRupiah(1_250_000L))
+    }
+
+    @Test
+    fun selectBottomBarPrice_filtersByObservedShopeeBoundsAndPicksTallest() {
+        val btnBounds = ScreenBounds(left = 845, top = 2602, right = 1145, bottom = 2667)
+        val headerPrice = PriceCandidate("Rp99.000", 99_000L, ScreenBounds(504, 1800, 740, 1880))
+        val rightSideLabel = PriceCandidate("Rp12.000", 12_000L, ScreenBounds(800, 2626, 950, 2690))
+        val smallStrikethrough = PriceCandidate("Rp62.000", 62_000L, ScreenBounds(520, 2560, 700, 2600))
+        val boldTotal = PriceCandidate("Rp52.000", 52_000L, ScreenBounds(504, 2626, 740, 2699))
+
+        val selected = NodeInspector.selectBottomBarPrice(
+            candidates = listOf(headerPrice, rightSideLabel, smallStrikethrough, boldTotal),
+            buttonBounds = btnBounds
+        )
+        assertNotNull(selected)
+        assertEquals(52_000L, selected!!.amount)
+        assertEquals("Rp52.000", selected.rawText)
+    }
+
+    @Test
+    fun containsLoadingKeyword_checksVisibleNodesCaseInsensitive() {
+        assertTrue(NodeInspector.containsLoadingKeyword("Memuat...", null, isVisibleToUser = true))
+        assertTrue(NodeInspector.containsLoadingKeyword(null, "Sedang memuat data", isVisibleToUser = true))
+        assertFalse(NodeInspector.containsLoadingKeyword("Memuat...", null, isVisibleToUser = false))
+        assertFalse(NodeInspector.containsLoadingKeyword("Buat Pesanan", null, isVisibleToUser = true))
+    }
+
+    @Test
+    fun priceWaitTracker_handlesButtonLoadingPriceAndMaxRpAbort() {
+        val btnBounds = ScreenBounds(845, 2602, 1145, 2667)
+        val price0 = PriceCandidate("Rp0", 0L, ScreenBounds(504, 2626, 740, 2699))
+        val price48k = PriceCandidate("Rp48.000", 48_000L, ScreenBounds(504, 2626, 740, 2699))
+        val price65k = PriceCandidate("Rp65.000", 65_000L, ScreenBounds(504, 2626, 740, 2699))
+
+        // Wait price ON with Max Rp 50.000
+        val tracker = PriceWaitTracker(waitPrice = true, maxPriceRp = 50_000L)
+
+        // 1. No button yet -> WAIT_BUTTON
+        assertEquals(
+            WaitTextDecision.WAIT_BUTTON,
+            tracker.evaluate(CheckoutSnapshot(false, null, false, null), 0L).decision
+        )
+        // 2. Button visible, loading dialog visible -> WAIT_PRICE
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            tracker.evaluate(CheckoutSnapshot(true, btnBounds, true, price0), 25L).decision
+        )
+        // 3. Button visible, no loading, price is Rp0 -> WAIT_PRICE
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            tracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price0), 50L).decision
+        )
+        // 4. First high-price check (65k > 50k) -> WAIT_PRICE
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            tracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price65k), 100L).decision
+        )
+        // 5. Before 150ms elapses -> still WAIT_PRICE
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            tracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price65k), 220L).decision
+        )
+        // 6. Voucher finishes applying -> price drops to 48k -> READY (resets high-price count)
+        assertEquals(
+            WaitTextDecision.READY,
+            tracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price48k), 230L).decision
+        )
+
+        // Now verify sustained high price aborts after 2 checks >= 150ms apart
+        val abortTracker = PriceWaitTracker(waitPrice = true, maxPriceRp = 50_000L)
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            abortTracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price65k), 1_000L).decision
+        )
+        // Loading resets consecutive count
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            abortTracker.evaluate(CheckoutSnapshot(true, btnBounds, true, price65k), 1_100L).decision
+        )
+        assertEquals(
+            WaitTextDecision.WAIT_PRICE,
+            abortTracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price65k), 1_200L).decision
+        )
+        val aborted = abortTracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price65k), 1_350L)
+        assertEquals(WaitTextDecision.ABORT_PRICE_TOO_HIGH, aborted.decision)
+        assertEquals(65_000L, aborted.observedPrice)
+
+        // Wait price OFF ignores Rp0 and only checks button + !loading
+        val noPriceTracker = PriceWaitTracker(waitPrice = false, maxPriceRp = 50_000L)
+        assertEquals(
+            WaitTextDecision.WAIT_BUTTON,
+            noPriceTracker.evaluate(CheckoutSnapshot(true, btnBounds, true, price0), 0L).decision
+        )
+        assertEquals(
+            WaitTextDecision.READY,
+            noPriceTracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price0), 25L).decision
+        )
+    }
 }

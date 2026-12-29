@@ -172,9 +172,30 @@ class ClickScheduleTest {
         assertNull(ClickSchedule.parseT1TapCount("6"))
         assertNull(ClickSchedule.parseT1TapCount("x"))
 
+        assertEquals(100L, ClickSchedule.parseBoundedLong("100", 0L, 30_000L))
         assertEquals(350L, ClickSchedule.parseBoundedLong("350", 0L, 30_000L))
         assertEquals(0L, ClickSchedule.parseBoundedLong("0", 0L, 30_000L))
         assertNull(ClickSchedule.parseBoundedLong("-5", 0L, 30_000L))
         assertNull(ClickSchedule.parseBoundedLong("30001", 0L, 30_000L))
+
+        val defaults = SplitConfig()
+        assertEquals(50L, defaults.postDetectDelayMs)
+        assertTrue(defaults.waitPrice)
+        assertNull(defaults.maxPriceRp)
+        assertNull(
+            ClickSchedule.parseBoundedLong(
+                "0",
+                SplitConfig.MIN_MAX_PRICE_RP,
+                SplitConfig.MAX_MAX_PRICE_RP
+            )
+        )
+        assertEquals(
+            52_000L,
+            ClickSchedule.parseBoundedLong(
+                "52000",
+                SplitConfig.MIN_MAX_PRICE_RP,
+                SplitConfig.MAX_MAX_PRICE_RP
+            )
+        )
     }
 }

@@ -26,7 +26,9 @@ enum class SplitStage {
     HANDOFF,
     T2,
     WAITING_T3,
+    WAITING_PRICE,
     DONE,
+    ABORTED,
     TIMED_OUT
 }
 
@@ -36,6 +38,8 @@ data class SplitConfig(
     val handoffDelayMs: Long = DEFAULT_HANDOFF_DELAY_MS,
     val t2ToT3Mode: T2ToT3Mode = T2ToT3Mode.WAIT_TEXT,
     val waitText: String = DEFAULT_WAIT_TEXT,
+    val waitPrice: Boolean = DEFAULT_WAIT_PRICE,
+    val maxPriceRp: Long? = null,
     val postDetectDelayMs: Long = DEFAULT_POST_DETECT_DELAY_MS,
     val waitTimeoutMs: Long = DEFAULT_WAIT_TIMEOUT_MS,
     val fixedDelayMs: Long = DEFAULT_FIXED_DELAY_MS
@@ -51,9 +55,12 @@ data class SplitConfig(
         const val MAX_HANDOFF_DELAY_MS = 30_000L
         const val DEFAULT_HANDOFF_DELAY_MS = 350L
         const val DEFAULT_WAIT_TEXT = "Buat Pesanan"
+        const val DEFAULT_WAIT_PRICE = true
+        const val MIN_MAX_PRICE_RP = 1L
+        const val MAX_MAX_PRICE_RP = 999_999_999_999L
         const val MIN_POST_DETECT_DELAY_MS = 0L
         const val MAX_POST_DETECT_DELAY_MS = 10_000L
-        const val DEFAULT_POST_DETECT_DELAY_MS = 100L
+        const val DEFAULT_POST_DETECT_DELAY_MS = 50L
         const val MIN_WAIT_TIMEOUT_MS = 100L
         const val MAX_WAIT_TIMEOUT_MS = 60_000L
         const val DEFAULT_WAIT_TIMEOUT_MS = 5_000L
