@@ -168,12 +168,28 @@ object ClickSchedule {
             .withSecond(0)
             .withNano(0)
             .toLocalTime()
+        return toTargetTimeParts(suggestedTime)
+    }
+
+    fun toTargetTimeParts(time: LocalTime): TargetTimeParts {
         return TargetTimeParts(
-            hour = String.format(Locale.US, "%02d", suggestedTime.hour),
-            minute = String.format(Locale.US, "%02d", suggestedTime.minute),
-            second = "00",
-            millis = "000"
+            hour = String.format(Locale.US, "%02d", time.hour),
+            minute = String.format(Locale.US, "%02d", time.minute),
+            second = String.format(Locale.US, "%02d", time.second),
+            millis = String.format(Locale.US, "%03d", time.nano / 1_000_000)
         )
+    }
+
+    fun formatLocalTime(time: LocalTime): String {
+        return time.format(CLOCK_FORMATTER)
+    }
+
+    /**
+     * Subtracts [leadMs] from [baseTime], wrapping cleanly across midnight.
+     */
+    fun subtractLeadTime(baseTime: LocalTime, leadMs: Long): LocalTime {
+        val clampedLeadMs = leadMs.coerceAtLeast(0L)
+        return baseTime.minusNanos(clampedLeadMs * 1_000_000L)
     }
 
     fun parseIntervalMs(raw: String): Long? {

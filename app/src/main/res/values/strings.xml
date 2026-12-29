@@ -83,4 +83,27 @@
     <string name="overlay_pill_running">RUN</string>
     <string name="overlay_pill_start_action">Start</string>
     <string name="overlay_pill_stop_action">Stop</string>
+
+    <string name="overlay_tools_collapsed">Tools &#9662;</string>
+    <string name="overlay_tools_expanded">Tools &#9652;</string>
+    <string name="overlay_inspector_title">Node Inspector</string>
+    <string name="overlay_inspector_inspect">Inspect Target</string>
+    <string name="overlay_inspector_copy">Copy</string>
+    <string name="overlay_inspector_copied">Copied</string>
+    <string name="overlay_inspector_placeholder">Lock or place a target, then tap Inspect Target.</string>
+    <string name="overlay_inspector_no_target">Set a target crosshair first.</string>
+    <string name="overlay_inspector_not_found">No inspectable node at (%1$d, %2$d).</string>
+    <string name="overlay_inspector_empty_windows">No interactive windows available. Check Accessibility permission.</string>
+    <string name="overlay_probe_title">Network Probe</string>
+    <string name="overlay_probe_url_hint">https://shopee.co.id</string>
+    <string name="overlay_probe_url_default">https://shopee.co.id</string>
+    <string name="overlay_probe_url_description">Probe URL</string>
+    <string name="overlay_probe_action">Probe</string>
+    <string name="overlay_probe_probing">Probing&#8230;</string>
+    <string name="overlay_probe_apply">Apply</string>
+    <string name="overlay_probe_placeholder">Tap Probe to run 5 HTTPS HEAD requests.</string>
+    <string name="overlay_probe_running">Running 5 HTTPS HEAD requests&#8230;</string>
+    <string name="overlay_probe_failed">Probe failed: %1$s</string>
+    <string name="overlay_probe_apply_invalid_time">Enter a valid start time before applying lead time.</string>
+    <string name="overlay_probe_applied">Applied -%1$d ms (%2$s &#8594; %3$s)</string>
 </resources>

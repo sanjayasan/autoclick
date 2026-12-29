@@ -3,6 +3,8 @@ package com.auto.autoclick
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -12,6 +14,7 @@ import android.graphics.Point
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -24,6 +27,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.Toast
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
@@ -68,12 +72,22 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var windowManager: WindowManager? = null
     private var serviceScope: CoroutineScope? = null
     private val ntpClient = NtpTimeClient()
+    private val networkProbe = NetworkProbe()
 
     private var overlayView: View? = null
     private var overlayParams: WindowManager.LayoutParams? = null
     private var isOverlayFocusable = false
     private var isCollapsed = false
+    private var isToolsExpanded = false
     private var pendingFocusClear: Runnable? = null
+    private var copyFeedbackReset: Runnable? = null
+    private var lastAccessibilityEventMs = 0L
+
+    private var lastInspectorReadout: String? = null
+    private var lastProbeResult: NetworkProbeResult? = null
+    private var isProbing = false
+    private var baseTargetTime: LocalTime? = null
+    private var isUpdatingTimeFieldsProgrammatically = false
 
     private var crosshairView: CrosshairView? = null
     private var crosshairParams: WindowManager.LayoutParams? = null
@@ -96,6 +110,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var clockTickerJob: Job? = null
     private var syncObserveJob: Job? = null
     private var syncJob: Job? = null
+    private var probeJob: Job? = null
     private var runJob: Job? = null
 
     // Overlay view references
@@ -128,6 +143,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
     private var durationInput: EditText? = null
     private var targetCoordText: MaterialTextView? = null
     private var setTargetButton: MaterialButton? = null
+    private var toolsToggleRow: View? = null
+    private var toolsToggleText: MaterialTextView? = null
+    private var toolsDrawer: View? = null
+    private var inspectTargetButton: MaterialButton? = null
+    private var copyInspectorButton: MaterialButton? = null
+    private var inspectorReadoutText: MaterialTextView? = null
+    private var probeUrlInput: EditText? = null
+    private var probeButton: MaterialButton? = null
+    private var probeReadoutText: MaterialTextView? = null
+    private var probeApplyStatusText: MaterialTextView? = null
+    private var applyLeadButton: MaterialButton? = null
     private var runStatusText: MaterialTextView? = null
     private var startStopButton: MaterialButton? = null
 
@@ -141,7 +167,13 @@ class AutoClickAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Not needed for scheduled coordinate taps.
+        if (event == null) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastAccessibilityEventMs < ACCESSIBILITY_EVENT_THROTTLE_MS) {
+            return
+        }
+        lastAccessibilityEventMs = nowMs
+        // Lightweight throttle hook for window state/content events; node inspection runs on demand.
     }
 
     override fun onInterrupt() {
@@ -162,6 +194,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
         hideOverlay()
         syncJob?.cancel()
         syncJob = null
+        probeJob?.cancel()
+        probeJob = null
         serviceScope?.cancel()
         serviceScope = null
         if (activeService === this) {
@@ -217,15 +251,22 @@ class AutoClickAccessibilityService : AccessibilityService() {
         overlayParams = params
         isOverlayFocusable = false
         isCollapsed = false
+        isToolsExpanded = false
+        lastInspectorReadout = null
+        lastProbeResult = null
+        isProbing = false
+        baseTargetTime = null
         lastHelperRefreshSecond = Long.MIN_VALUE
         _isOverlayVisible.value = true
 
         updateTimezoneBadge()
         applyCollapsedState()
+        applyToolsExpandedState()
         applyClickModeUi()
         updateSyncUi(ntpClient.state.value)
         updateTargetUi()
         updateRunUi()
+        updateToolsUi()
         updateTargetTimeHelper(force = true)
 
         syncObserveJob?.cancel()
@@ -258,8 +299,14 @@ class AutoClickAccessibilityService : AccessibilityService() {
         clockTickerJob = null
         syncObserveJob?.cancel()
         syncObserveJob = null
+        probeJob?.cancel()
+        probeJob = null
+        isProbing = false
+        baseTargetTime = null
         pendingFocusClear?.let { mainHandler.removeCallbacks(it) }
         pendingFocusClear = null
+        copyFeedbackReset?.let { mainHandler.removeCallbacks(it) }
+        copyFeedbackReset = null
 
         removeCrosshair()
 
@@ -305,6 +352,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
         durationInput = root.findViewById(R.id.durationInput)
         targetCoordText = root.findViewById(R.id.targetCoordText)
         setTargetButton = root.findViewById(R.id.setTargetButton)
+        toolsToggleRow = root.findViewById(R.id.toolsToggleRow)
+        toolsToggleText = root.findViewById(R.id.toolsToggleText)
+        toolsDrawer = root.findViewById(R.id.toolsDrawer)
+        inspectTargetButton = root.findViewById(R.id.inspectTargetButton)
+        copyInspectorButton = root.findViewById(R.id.copyInspectorButton)
+        inspectorReadoutText = root.findViewById(R.id.inspectorReadoutText)
+        probeUrlInput = root.findViewById(R.id.probeUrlInput)
+        probeButton = root.findViewById(R.id.probeButton)
+        probeReadoutText = root.findViewById(R.id.probeReadoutText)
+        probeApplyStatusText = root.findViewById(R.id.probeApplyStatusText)
+        applyLeadButton = root.findViewById(R.id.applyLeadButton)
         runStatusText = root.findViewById(R.id.runStatusText)
         startStopButton = root.findViewById(R.id.startStopButton)
     }
@@ -339,6 +397,17 @@ class AutoClickAccessibilityService : AccessibilityService() {
         durationInput = null
         targetCoordText = null
         setTargetButton = null
+        toolsToggleRow = null
+        toolsToggleText = null
+        toolsDrawer = null
+        inspectTargetButton = null
+        copyInspectorButton = null
+        inspectorReadoutText = null
+        probeUrlInput = null
+        probeButton = null
+        probeReadoutText = null
+        probeApplyStatusText = null
+        applyLeadButton = null
         runStatusText = null
         startStopButton = null
     }
@@ -405,6 +474,31 @@ class AutoClickAccessibilityService : AccessibilityService() {
             }
         }
 
+        toolsToggleRow?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            setToolsExpanded(!isToolsExpanded)
+        }
+
+        inspectTargetButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            inspectTargetNode()
+        }
+
+        copyInspectorButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            copyInspectorReadout()
+        }
+
+        probeButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            triggerNetworkProbe()
+        }
+
+        applyLeadButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            applyProbeLeadTime()
+        }
+
         startStopButton?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
             if (runPhase == RunPhase.IDLE) {
@@ -431,22 +525,35 @@ class AutoClickAccessibilityService : AccessibilityService() {
 
         targetHourInput?.let { input ->
             installInputFocusHandling(input, nextInput = targetMinuteInput, padDigits = 2, maxVal = 23)
-            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+            input.doAfterTextChanged {
+                if (!isUpdatingTimeFieldsProgrammatically) baseTargetTime = null
+                updateTargetTimeHelper(force = true)
+            }
         }
         targetMinuteInput?.let { input ->
             installInputFocusHandling(input, nextInput = targetSecondInput, padDigits = 2, maxVal = 59)
-            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+            input.doAfterTextChanged {
+                if (!isUpdatingTimeFieldsProgrammatically) baseTargetTime = null
+                updateTargetTimeHelper(force = true)
+            }
         }
         targetSecondInput?.let { input ->
             installInputFocusHandling(input, nextInput = targetMillisInput, padDigits = 2, maxVal = 59)
-            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+            input.doAfterTextChanged {
+                if (!isUpdatingTimeFieldsProgrammatically) baseTargetTime = null
+                updateTargetTimeHelper(force = true)
+            }
         }
         targetMillisInput?.let { input ->
             installInputFocusHandling(input, nextInput = null, padDigits = 3, maxVal = 999)
-            input.doAfterTextChanged { updateTargetTimeHelper(force = true) }
+            input.doAfterTextChanged {
+                if (!isUpdatingTimeFieldsProgrammatically) baseTargetTime = null
+                updateTargetTimeHelper(force = true)
+            }
         }
         intervalInput?.let { installInputFocusHandling(it) }
         durationInput?.let { installInputFocusHandling(it) }
+        probeUrlInput?.let { installInputFocusHandling(it) }
     }
 
     private fun allInputs(): List<EditText> = listOfNotNull(
@@ -455,7 +562,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
         targetSecondInput,
         targetMillisInput,
         intervalInput,
-        durationInput
+        durationInput,
+        probeUrlInput
     )
 
     private fun parseTargetTimeFromFields(): LocalTime? {
@@ -474,8 +582,27 @@ class AutoClickAccessibilityService : AccessibilityService() {
         if (value !in 0..maxVal) return
         val padded = String.format(Locale.US, "%0${padDigits}d", value)
         if (raw != padded) {
-            input.setText(padded)
+            isUpdatingTimeFieldsProgrammatically = true
+            try {
+                input.setText(padded)
+            } finally {
+                isUpdatingTimeFieldsProgrammatically = false
+            }
         }
+    }
+
+    private fun setTargetTimeFields(time: LocalTime) {
+        val parts = ClickSchedule.toTargetTimeParts(time)
+        isUpdatingTimeFieldsProgrammatically = true
+        try {
+            targetHourInput?.setText(parts.hour)
+            targetMinuteInput?.setText(parts.minute)
+            targetSecondInput?.setText(parts.second)
+            targetMillisInput?.setText(parts.millis)
+        } finally {
+            isUpdatingTimeFieldsProgrammatically = false
+        }
+        updateTargetTimeHelper(force = true)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -974,10 +1101,16 @@ class AutoClickAccessibilityService : AccessibilityService() {
         if (hasAnyInput) return
         val nowInternetMs = ntpClient.currentInternetTimeMs() ?: return
         val parts = ClickSchedule.suggestDefaultTargetTimeParts(nowInternetMs)
-        hour.setText(parts.hour)
-        minute.setText(parts.minute)
-        second.setText(parts.second)
-        millis.setText(parts.millis)
+        baseTargetTime = null
+        isUpdatingTimeFieldsProgrammatically = true
+        try {
+            hour.setText(parts.hour)
+            minute.setText(parts.minute)
+            second.setText(parts.second)
+            millis.setText(parts.millis)
+        } finally {
+            isUpdatingTimeFieldsProgrammatically = false
+        }
     }
 
     private fun updateTimezoneBadge() {
@@ -1165,6 +1298,10 @@ class AutoClickAccessibilityService : AccessibilityService() {
         val targetX = targetRawX
         val targetY = targetRawY
         val endEpochMs = resolved.targetEpochMs + durationMs
+
+        probeJob?.cancel()
+        probeJob = null
+        isProbing = false
 
         // Ensure target marker never intercepts dispatched gestures.
         setCrosshairPassThrough(true)
@@ -1452,6 +1589,7 @@ class AutoClickAccessibilityService : AccessibilityService() {
         setTargetButton?.isEnabled = isIdle
         syncButton?.isEnabled = runPhase != RunPhase.RUNNING &&
             ntpClient.state.value.status != NtpSyncStatus.SYNCING
+        updateToolsUi()
 
         startStopButton?.let { button ->
             if (isIdle) {
@@ -1512,6 +1650,188 @@ class AutoClickAccessibilityService : AccessibilityService() {
         updateRunStatusLine(ntpClient.currentInternetTimeMs())
     }
 
+    // ---- Collapsible Tools drawer (Node Inspector + Network Probe) ----
+
+    private fun setToolsExpanded(expanded: Boolean) {
+        if (isToolsExpanded == expanded) return
+        isToolsExpanded = expanded
+        if (!expanded) {
+            // Remember the unadjusted base target time only while the drawer is open.
+            baseTargetTime = null
+        }
+        applyToolsExpandedState()
+        overlayView?.post { clampOverlayToScreen() }
+    }
+
+    private fun applyToolsExpandedState() {
+        toolsDrawer?.visibility = if (isToolsExpanded) View.VISIBLE else View.GONE
+        toolsToggleText?.setText(
+            if (isToolsExpanded) R.string.overlay_tools_expanded else R.string.overlay_tools_collapsed
+        )
+    }
+
+    private fun updateToolsUi() {
+        val isIdle = runPhase == RunPhase.IDLE
+        inspectTargetButton?.isEnabled = isIdle
+        copyInspectorButton?.isEnabled = !lastInspectorReadout.isNullOrEmpty()
+        probeUrlInput?.isEnabled = isIdle && !isProbing
+        probeButton?.isEnabled = isIdle && !isProbing
+        probeButton?.setText(
+            if (isProbing) R.string.overlay_probe_probing else R.string.overlay_probe_action
+        )
+        applyLeadButton?.isEnabled = isIdle && !isProbing && lastProbeResult != null
+    }
+
+    private fun inspectTargetNode() {
+        val readoutView = inspectorReadoutText ?: return
+        if (!hasTargetCoordinates) {
+            lastInspectorReadout = null
+            readoutView.setText(R.string.overlay_inspector_no_target)
+            readoutView.setTextColor(
+                MaterialColors.getColor(readoutView, androidx.appcompat.R.attr.colorError)
+            )
+            updateToolsUi()
+            return
+        }
+
+        val currentWindows = runCatching { windows }.getOrNull().orEmpty()
+        if (currentWindows.isEmpty()) {
+            lastInspectorReadout = null
+            readoutView.setText(R.string.overlay_inspector_empty_windows)
+            readoutView.setTextColor(
+                MaterialColors.getColor(readoutView, androidx.appcompat.R.attr.colorError)
+            )
+            updateToolsUi()
+            return
+        }
+
+        val xInt = targetRawX.roundToInt()
+        val yInt = targetRawY.roundToInt()
+        val info = NodeInspector.inspectAt(
+            windows = currentWindows,
+            ownPackageName = packageName,
+            targetX = xInt,
+            targetY = yInt
+        )
+        if (info == null) {
+            lastInspectorReadout = null
+            readoutView.text = getString(R.string.overlay_inspector_not_found, xInt, yInt)
+            readoutView.setTextColor(
+                MaterialColors.getColor(readoutView, com.google.android.material.R.attr.colorOnSurfaceVariant)
+            )
+        } else {
+            val formatted = info.format()
+            lastInspectorReadout = formatted
+            readoutView.text = formatted
+            readoutView.setTextColor(
+                MaterialColors.getColor(readoutView, com.google.android.material.R.attr.colorOnSurface)
+            )
+        }
+        updateToolsUi()
+        overlayView?.post { clampOverlayToScreen() }
+    }
+
+    private fun copyInspectorReadout() {
+        val text = lastInspectorReadout ?: return
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("Node Info", text))
+
+        copyFeedbackReset?.let { mainHandler.removeCallbacks(it) }
+        copyInspectorButton?.setText(R.string.overlay_inspector_copied)
+        Toast.makeText(this, R.string.overlay_inspector_copied, Toast.LENGTH_SHORT).show()
+
+        val reset = Runnable {
+            copyFeedbackReset = null
+            copyInspectorButton?.setText(R.string.overlay_inspector_copy)
+        }
+        copyFeedbackReset = reset
+        mainHandler.postDelayed(reset, COPY_FEEDBACK_DURATION_MS)
+    }
+
+    private fun triggerNetworkProbe() {
+        val scope = serviceScope ?: return
+        if (isProbing || runPhase != RunPhase.IDLE) return
+
+        val rawUrl = probeUrlInput?.text?.toString().orEmpty()
+        isProbing = true
+        lastProbeResult = null
+        probeApplyStatusText?.visibility = View.GONE
+        probeReadoutText?.let { readout ->
+            readout.setText(R.string.overlay_probe_running)
+            readout.setTextColor(
+                MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurfaceVariant)
+            )
+        }
+        updateToolsUi()
+
+        probeJob?.cancel()
+        probeJob = scope.launch {
+            try {
+                val probeOutcome = networkProbe.probe(rawUrl) { ntpClient.currentInternetTimeMs() }
+                probeOutcome.onSuccess { result ->
+                    lastProbeResult = result
+                    probeReadoutText?.let { readout ->
+                        readout.text = result.formatSummary()
+                        readout.setTextColor(
+                            MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurface)
+                        )
+                    }
+                }.onFailure { error ->
+                    lastProbeResult = null
+                    probeReadoutText?.let { readout ->
+                        val msg = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                        readout.text = getString(R.string.overlay_probe_failed, msg)
+                        readout.setTextColor(
+                            MaterialColors.getColor(readout, androidx.appcompat.R.attr.colorError)
+                        )
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Cancelled by overlay close or run start.
+            } finally {
+                isProbing = false
+                probeJob = null
+                if (overlayView != null) {
+                    updateToolsUi()
+                    overlayView?.post { clampOverlayToScreen() }
+                }
+            }
+        }
+    }
+
+    private fun applyProbeLeadTime() {
+        val result = lastProbeResult ?: return
+        if (runPhase != RunPhase.IDLE) return
+
+        val statusView = probeApplyStatusText
+        val baseTime = baseTargetTime ?: parseTargetTimeFromFields()
+        if (baseTime == null) {
+            statusView?.let {
+                it.setText(R.string.overlay_probe_apply_invalid_time)
+                it.setTextColor(MaterialColors.getColor(it, androidx.appcompat.R.attr.colorError))
+                it.visibility = View.VISIBLE
+            }
+            overlayView?.post { clampOverlayToScreen() }
+            return
+        }
+
+        baseTargetTime = baseTime
+        val adjusted = ClickSchedule.subtractLeadTime(baseTime, result.leadTimeMs)
+        setTargetTimeFields(adjusted)
+
+        statusView?.let {
+            it.text = getString(
+                R.string.overlay_probe_applied,
+                result.leadTimeMs,
+                ClickSchedule.formatLocalTime(baseTime),
+                ClickSchedule.formatLocalTime(adjusted)
+            )
+            it.setTextColor(COLOR_GREEN)
+            it.visibility = View.VISIBLE
+        }
+        overlayView?.post { clampOverlayToScreen() }
+    }
+
     private fun dpToPx(dp: Int): Int {
         return (dp * resources.displayMetrics.density).roundToInt()
     }
@@ -1529,6 +1849,8 @@ class AutoClickAccessibilityService : AccessibilityService() {
         private const val CROSSHAIR_SIZE_DP = 56
         private const val CLOCK_TICK_INTERVAL_MS = 33L
         private const val WAIT_SLICE_MS = 500L
+        private const val ACCESSIBILITY_EVENT_THROTTLE_MS = 200L
+        private const val COPY_FEEDBACK_DURATION_MS = 1_500L
 
         private const val CROSSHAIR_EDITING_FLAGS =
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or

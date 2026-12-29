@@ -153,4 +153,14 @@ class ClickScheduleTest {
         assertEquals("00:05.3", ClickSchedule.formatCountdown(5_320L))
         assertEquals("01:02:03", ClickSchedule.formatCountdown(3_723_000L))
     }
+
+    @Test
+    fun subtractLeadTime_andToTargetTimeParts_wrapAcrossMidnight() {
+        val normal = ClickSchedule.subtractLeadTime(LocalTime.of(12, 0, 0, 0), 195L)
+        assertEquals(TargetTimeParts("11", "59", "59", "805"), ClickSchedule.toTargetTimeParts(normal))
+        assertEquals("11:59:59.805", ClickSchedule.formatLocalTime(normal))
+
+        val wrapped = ClickSchedule.subtractLeadTime(LocalTime.of(0, 0, 0, 100_000_000), 250L)
+        assertEquals(TargetTimeParts("23", "59", "59", "850"), ClickSchedule.toTargetTimeParts(wrapped))
+    }
 }
