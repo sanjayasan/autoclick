@@ -1,0 +1,788 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/overlayCard"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
+    app:cardCornerRadius="14dp"
+    app:cardElevation="10dp"
+    app:strokeColor="?attr/colorOutlineVariant"
+    app:strokeWidth="1dp">
+
+    <FrameLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content">
+
+        <include layout="@layout/include_overlay_pill" />
+
+        <!-- Expanded compact control panel (~256dp wide for split-screen) -->
+        <LinearLayout
+            android:id="@+id/expandedContainer"
+            android:layout_width="256dp"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="10dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="8dp">
+
+            <include layout="@layout/include_overlay_header" />
+
+            <com.auto.autoclick.MaxHeightScrollView
+                android:id="@+id/overlayBodyScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:fadeScrollbars="true"
+                android:fillViewport="false"
+                android:scrollbars="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <include layout="@layout/include_overlay_clock_and_time" />
+
+                    <!-- Split Voucher targets & sequence options -->
+                    <LinearLayout
+                        android:id="@+id/splitOptionsContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_clock_box"
+                        android:orientation="vertical"
+                        android:padding="6dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_targets_title"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitPinsToggleButton"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="24dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="0dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:text="@string/overlay_split_pins_hide"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <!-- T1 (Claim) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="60dp"
+                                android:layout_height="wrap_content"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_t1_label"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:id="@+id/splitT1CoordText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFamily="monospace"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_coord_unset"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="10sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitT1SetButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="24dp"
+                                android:layout_marginStart="4dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="40dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:text="@string/overlay_split_set"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <!-- T2 (Enter) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="60dp"
+                                android:layout_height="wrap_content"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_t2_label"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:id="@+id/splitT2CoordText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFamily="monospace"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_coord_unset"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="10sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitT2SetButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="24dp"
+                                android:layout_marginStart="4dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="40dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:text="@string/overlay_split_set"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <!-- T3 (Order) -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="60dp"
+                                android:layout_height="wrap_content"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_t3_label"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:id="@+id/splitT3CoordText"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:fontFamily="monospace"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_coord_unset"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="10sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitT3SetButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="24dp"
+                                android:layout_marginStart="4dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="40dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:text="@string/overlay_split_set"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginBottom="5dp"
+                            android:background="?attr/colorOutlineVariant" />
+
+                        <!-- T1 mode toggle: Until claimed (default) | Fixed count -->
+                        <com.google.android.material.textview.MaterialTextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/overlay_split_t1_mode_label"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:textSize="9sp" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/splitT1ModeToggle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            app:checkedButton="@id/splitT1UntilClaimedButton"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitT1UntilClaimedButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="26dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="0dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="4dp"
+                                android:paddingEnd="4dp"
+                                android:text="@string/overlay_split_t1_mode_until_claimed"
+                                android:textSize="10sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitT1FixedCountButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="26dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="0dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="4dp"
+                                android:paddingEnd="4dp"
+                                android:text="@string/overlay_split_t1_mode_fixed_count"
+                                android:textSize="10sp" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                        <!-- Common T1 interval + T1->T2 handoff delay -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="3dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <com.google.android.material.textview.MaterialTextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:maxLines="1"
+                                    android:text="@string/overlay_split_t1_interval_label"
+                                    android:textColor="?attr/colorOnSurfaceVariant"
+                                    android:textSize="9sp" />
+
+                                <EditText
+                                    android:id="@+id/splitT1IntervalInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="28dp"
+                                    android:layout_marginTop="1dp"
+                                    android:background="@drawable/bg_input_field"
+                                    android:digits="0123456789"
+                                    android:fontFamily="monospace"
+                                    android:fontFeatureSettings="tnum"
+                                    android:gravity="center"
+                                    android:imeOptions="actionDone"
+                                    android:importantForAutofill="no"
+                                    android:inputType="number"
+                                    android:maxLines="1"
+                                    android:paddingStart="4dp"
+                                    android:paddingEnd="4dp"
+                                    android:selectAllOnFocus="true"
+                                    android:singleLine="true"
+                                    android:text="150"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="11sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1.15"
+                                android:orientation="vertical">
+
+                                <com.google.android.material.textview.MaterialTextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:maxLines="1"
+                                    android:text="@string/overlay_split_handoff_label"
+                                    android:textColor="?attr/colorOnSurfaceVariant"
+                                    android:textSize="9sp" />
+
+                                <EditText
+                                    android:id="@+id/splitHandoffInput"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="28dp"
+                                    android:layout_marginTop="1dp"
+                                    android:background="@drawable/bg_input_field"
+                                    android:digits="0123456789"
+                                    android:fontFamily="monospace"
+                                    android:fontFeatureSettings="tnum"
+                                    android:gravity="center"
+                                    android:imeOptions="actionDone"
+                                    android:importantForAutofill="no"
+                                    android:inputType="number"
+                                    android:maxLines="1"
+                                    android:paddingStart="4dp"
+                                    android:paddingEnd="4dp"
+                                    android:selectAllOnFocus="true"
+                                    android:singleLine="true"
+                                    android:text="350"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="11sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- T1 Until claimed options -->
+                        <LinearLayout
+                            android:id="@+id/splitT1UntilClaimedGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical">
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:gravity="bottom"
+                                android:orientation="horizontal">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="4dp"
+                                    android:layout_weight="0.95"
+                                    android:orientation="vertical">
+
+                                    <com.google.android.material.textview.MaterialTextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:maxLines="1"
+                                        android:text="@string/overlay_split_t1_max_label"
+                                        android:textColor="?attr/colorOnSurfaceVariant"
+                                        android:textSize="9sp" />
+
+                                    <EditText
+                                        android:id="@+id/splitT1MaxInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="28dp"
+                                        android:layout_marginTop="1dp"
+                                        android:background="@drawable/bg_input_field"
+                                        android:digits="0123456789"
+                                        android:fontFamily="monospace"
+                                        android:fontFeatureSettings="tnum"
+                                        android:gravity="center"
+                                        android:imeOptions="actionDone"
+                                        android:importantForAutofill="no"
+                                        android:inputType="number"
+                                        android:maxLines="1"
+                                        android:paddingStart="4dp"
+                                        android:paddingEnd="4dp"
+                                        android:selectAllOnFocus="true"
+                                        android:singleLine="true"
+                                        android:text="5000"
+                                        android:textColor="?attr/colorOnSurface"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <com.google.android.material.checkbox.MaterialCheckBox
+                                    android:id="@+id/splitT1T2OnTimeoutCheckbox"
+                                    android:layout_width="0dp"
+                                    android:layout_height="28dp"
+                                    android:layout_weight="1.15"
+                                    android:checked="false"
+                                    android:minWidth="0dp"
+                                    android:minHeight="0dp"
+                                    android:paddingStart="0dp"
+                                    android:paddingEnd="0dp"
+                                    android:text="@string/overlay_split_t1_t2_on_timeout"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="9.5sp"
+                                    app:useMaterialThemeColors="true" />
+                            </LinearLayout>
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_t1_keywords_label"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="9sp" />
+
+                            <EditText
+                                android:id="@+id/splitT1KeywordsInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="28dp"
+                                android:layout_marginTop="1dp"
+                                android:background="@drawable/bg_input_field"
+                                android:hint="@string/overlay_split_t1_keywords_default"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="text"
+                                android:maxLines="1"
+                                android:paddingStart="6dp"
+                                android:paddingEnd="6dp"
+                                android:selectAllOnFocus="true"
+                                android:singleLine="true"
+                                android:text="@string/overlay_split_t1_keywords_default"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textColorHint="?attr/colorOnSurfaceVariant"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+
+                        <!-- T1 Fixed count options -->
+                        <LinearLayout
+                            android:id="@+id/splitT1FixedCountGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_t1_count_label"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="9sp" />
+
+                            <EditText
+                                android:id="@+id/splitT1CountInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="28dp"
+                                android:layout_marginTop="1dp"
+                                android:background="@drawable/bg_input_field"
+                                android:digits="0123456789"
+                                android:fontFamily="monospace"
+                                android:fontFeatureSettings="tnum"
+                                android:gravity="center"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="number"
+                                android:maxLength="2"
+                                android:maxLines="1"
+                                android:paddingStart="4dp"
+                                android:paddingEnd="4dp"
+                                android:selectAllOnFocus="true"
+                                android:singleLine="true"
+                                android:text="5"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginTop="6dp"
+                            android:layout_marginBottom="4dp"
+                            android:background="?attr/colorOutlineVariant" />
+
+                        <!-- T2 -> T3 mode toggle -->
+                        <com.google.android.material.textview.MaterialTextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/overlay_split_t2_t3_label"
+                            android:textColor="?attr/colorOnSurfaceVariant"
+                            android:textSize="9sp" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/splitT2T3Toggle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            app:checkedButton="@id/splitModeWaitTextButton"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitModeWaitTextButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="26dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="0dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="4dp"
+                                android:paddingEnd="4dp"
+                                android:text="@string/overlay_split_wait_text_mode"
+                                android:textSize="10sp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/splitModeFixedDelayButton"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="26dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minWidth="0dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="4dp"
+                                android:paddingEnd="4dp"
+                                android:text="@string/overlay_split_fixed_delay_mode"
+                                android:textSize="10sp" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                        <!-- Wait Text options -->
+                        <LinearLayout
+                            android:id="@+id/splitWaitTextGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_watch_text_label"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="9sp" />
+
+                            <EditText
+                                android:id="@+id/splitWaitTextInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="28dp"
+                                android:layout_marginTop="1dp"
+                                android:background="@drawable/bg_input_field"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="text"
+                                android:maxLines="1"
+                                android:paddingStart="6dp"
+                                android:paddingEnd="6dp"
+                                android:selectAllOnFocus="true"
+                                android:singleLine="true"
+                                android:text="@string/overlay_split_watch_text_default"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="11sp" />
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:gravity="center_vertical"
+                                android:orientation="horizontal">
+
+                                <com.google.android.material.checkbox.MaterialCheckBox
+                                    android:id="@+id/splitWaitPriceCheckbox"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="26dp"
+                                    android:checked="true"
+                                    android:minWidth="0dp"
+                                    android:minHeight="0dp"
+                                    android:paddingStart="0dp"
+                                    android:paddingEnd="4dp"
+                                    android:text="@string/overlay_split_wait_price_toggle"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textSize="10sp"
+                                    app:useMaterialThemeColors="true" />
+
+                                <com.google.android.material.textview.MaterialTextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="4dp"
+                                    android:maxLines="1"
+                                    android:text="@string/overlay_split_max_price_label"
+                                    android:textColor="?attr/colorOnSurfaceVariant"
+                                    android:textSize="9sp" />
+
+                                <EditText
+                                    android:id="@+id/splitMaxPriceInput"
+                                    android:layout_width="0dp"
+                                    android:layout_height="26dp"
+                                    android:layout_marginStart="4dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_input_field"
+                                    android:digits="0123456789"
+                                    android:fontFamily="monospace"
+                                    android:fontFeatureSettings="tnum"
+                                    android:gravity="center"
+                                    android:hint="@string/overlay_split_max_price_hint"
+                                    android:imeOptions="actionDone"
+                                    android:importantForAutofill="no"
+                                    android:inputType="number"
+                                    android:maxLength="12"
+                                    android:maxLines="1"
+                                    android:paddingStart="4dp"
+                                    android:paddingEnd="4dp"
+                                    android:selectAllOnFocus="true"
+                                    android:singleLine="true"
+                                    android:textColor="?attr/colorOnSurface"
+                                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                                    android:textSize="10.5sp" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="horizontal">
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginEnd="3dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <com.google.android.material.textview.MaterialTextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:maxLines="1"
+                                        android:text="@string/overlay_split_post_detect_label"
+                                        android:textColor="?attr/colorOnSurfaceVariant"
+                                        android:textSize="9sp" />
+
+                                    <EditText
+                                        android:id="@+id/splitPostDetectInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="28dp"
+                                        android:layout_marginTop="1dp"
+                                        android:background="@drawable/bg_input_field"
+                                        android:digits="0123456789"
+                                        android:fontFamily="monospace"
+                                        android:fontFeatureSettings="tnum"
+                                        android:gravity="center"
+                                        android:imeOptions="actionDone"
+                                        android:importantForAutofill="no"
+                                        android:inputType="number"
+                                        android:maxLines="1"
+                                        android:paddingStart="6dp"
+                                        android:paddingEnd="6dp"
+                                        android:selectAllOnFocus="true"
+                                        android:singleLine="true"
+                                        android:text="50"
+                                        android:textColor="?attr/colorOnSurface"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+
+                                <LinearLayout
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="3dp"
+                                    android:layout_weight="1"
+                                    android:orientation="vertical">
+
+                                    <com.google.android.material.textview.MaterialTextView
+                                        android:layout_width="wrap_content"
+                                        android:layout_height="wrap_content"
+                                        android:maxLines="1"
+                                        android:text="@string/overlay_split_timeout_label"
+                                        android:textColor="?attr/colorOnSurfaceVariant"
+                                        android:textSize="9sp" />
+
+                                    <EditText
+                                        android:id="@+id/splitTimeoutInput"
+                                        android:layout_width="match_parent"
+                                        android:layout_height="28dp"
+                                        android:layout_marginTop="1dp"
+                                        android:background="@drawable/bg_input_field"
+                                        android:digits="0123456789"
+                                        android:fontFamily="monospace"
+                                        android:fontFeatureSettings="tnum"
+                                        android:gravity="center"
+                                        android:imeOptions="actionDone"
+                                        android:importantForAutofill="no"
+                                        android:inputType="number"
+                                        android:maxLines="1"
+                                        android:paddingStart="6dp"
+                                        android:paddingEnd="6dp"
+                                        android:selectAllOnFocus="true"
+                                        android:singleLine="true"
+                                        android:text="5000"
+                                        android:textColor="?attr/colorOnSurface"
+                                        android:textSize="11sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- Fixed Delay option -->
+                        <LinearLayout
+                            android:id="@+id/splitFixedDelayGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_fixed_delay_label"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="9sp" />
+
+                            <EditText
+                                android:id="@+id/splitFixedDelayInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="28dp"
+                                android:layout_marginTop="1dp"
+                                android:background="@drawable/bg_input_field"
+                                android:digits="0123456789"
+                                android:fontFamily="monospace"
+                                android:fontFeatureSettings="tnum"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="number"
+                                android:maxLines="1"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:selectAllOnFocus="true"
+                                android:singleLine="true"
+                                android:text="1000"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <include layout="@layout/include_overlay_tools_drawer" />
+                </LinearLayout>
+            </com.auto.autoclick.MaxHeightScrollView>
+
+            <include layout="@layout/include_overlay_footer" />
+        </LinearLayout>
+    </FrameLayout>
+</com.google.android.material.card.MaterialCardView>

@@ -151,6 +151,7 @@ data class InspectedNodeInfo(
 }
 
 object NodeInspector {
+    const val SHOPEE_MAIN_PACKAGE = "com.shopee.id"
     const val SHOPEE_LITE_PACKAGE = "com.shopee.lite.id"
     const val LOADING_KEYWORD = "memuat"
     const val PRICE_TOO_HIGH_CONFIRM_INTERVAL_MS = 150L
@@ -195,6 +196,46 @@ object NodeInspector {
         if (!isVisibleToUser) return false
         return nodeText?.contains(LOADING_KEYWORD, ignoreCase = true) == true ||
             contentDescription?.contains(LOADING_KEYWORD, ignoreCase = true) == true
+    }
+
+    internal fun createCenteredBox(
+        centerX: Int,
+        centerY: Int,
+        halfWidthPx: Int = SplitConfig.T1_CLAIM_BOX_HALF_WIDTH_PX,
+        halfHeightPx: Int = SplitConfig.T1_CLAIM_BOX_HALF_HEIGHT_PX
+    ): ScreenBounds {
+        return ScreenBounds(
+            left = centerX - halfWidthPx,
+            top = centerY - halfHeightPx,
+            right = centerX + halfWidthPx,
+            bottom = centerY + halfHeightPx
+        )
+    }
+
+    internal fun boundsIntersects(a: ScreenBounds, b: ScreenBounds): Boolean {
+        return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top
+    }
+
+    internal fun isNodeCenterInBox(nodeBounds: ScreenBounds, box: ScreenBounds): Boolean {
+        val cx = (nodeBounds.left + nodeBounds.right) / 2
+        val cy = (nodeBounds.top + nodeBounds.bottom) / 2
+        return cx in box.left..box.right && cy in box.top..box.bottom
+    }
+
+    internal fun matchesClaimedKeyword(
+        nodeText: String?,
+        contentDescription: String?,
+        isVisibleToUser: Boolean,
+        keywords: List<String>
+    ): Boolean {
+        if (!isVisibleToUser || keywords.isEmpty()) return false
+        for (keyword in keywords) {
+            val needle = keyword.trim()
+            if (needle.isEmpty()) continue
+            if (nodeText?.contains(needle, ignoreCase = true) == true) return true
+            if (contentDescription?.contains(needle, ignoreCase = true) == true) return true
+        }
+        return false
     }
 
     internal fun isTextViewClass(className: String?): Boolean {
@@ -315,6 +356,104 @@ object NodeInspector {
                 }
             } finally {
                 recycleCompat(root)
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks whether any visible node belonging to [targetPackage] (excluding [ownPackageName]
+     * and accessibility overlay windows) strictly inside a bounding box centered on
+     * ([centerX], [centerY]) with half-extents ([halfWidthPx], [halfHeightPx]) contains any of
+     * [keywords] (case-insensitive substring match against `text` or `contentDescription`).
+     */
+    fun hasClaimedKeywordInBox(
+        windows: List<AccessibilityWindowInfo>,
+        targetPackage: String,
+        ownPackageName: String,
+        centerX: Int,
+        centerY: Int,
+        keywords: List<String>,
+        halfWidthPx: Int = SplitConfig.T1_CLAIM_BOX_HALF_WIDTH_PX,
+        halfHeightPx: Int = SplitConfig.T1_CLAIM_BOX_HALF_HEIGHT_PX
+    ): Boolean {
+        if (keywords.isEmpty()) return false
+        val box = createCenteredBox(centerX, centerY, halfWidthPx, halfHeightPx)
+        val windowRect = Rect()
+        val nodeRect = Rect()
+
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+
+            window.getBoundsInScreen(windowRect)
+            val windowBounds = ScreenBounds(windowRect.left, windowRect.top, windowRect.right, windowRect.bottom)
+            if (!boundsIntersects(windowBounds, box)) {
+                continue
+            }
+
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                val rootPkg = root.packageName?.toString()
+                if (rootPkg == ownPackageName || rootPkg != targetPackage) {
+                    continue
+                }
+                val visited = IntArray(1)
+                if (searchClaimedRecursive(root, box, keywords, depth = 0, visited = visited, rect = nodeRect)) {
+                    return true
+                }
+            } finally {
+                recycleCompat(root)
+            }
+        }
+        return false
+    }
+
+    private fun searchClaimedRecursive(
+        node: AccessibilityNodeInfo,
+        box: ScreenBounds,
+        keywords: List<String>,
+        depth: Int,
+        visited: IntArray,
+        rect: Rect
+    ): Boolean {
+        if (depth > MAX_TRAVERSAL_DEPTH || visited[0] >= MAX_VISITED_NODES) {
+            return false
+        }
+        visited[0]++
+
+        if (!node.isVisibleToUser) {
+            return false
+        }
+
+        node.getBoundsInScreen(rect)
+        val nodeBounds = ScreenBounds(rect.left, rect.top, rect.right, rect.bottom)
+        if (depth > 0 && !boundsIntersects(nodeBounds, box)) {
+            return false
+        }
+
+        if (isNodeCenterInBox(nodeBounds, box) &&
+            matchesClaimedKeyword(
+                nodeText = node.text?.toString(),
+                contentDescription = node.contentDescription?.toString(),
+                isVisibleToUser = true,
+                keywords = keywords
+            )
+        ) {
+            return true
+        }
+
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (visited[0] >= MAX_VISITED_NODES) break
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            try {
+                if (searchClaimedRecursive(child, box, keywords, depth + 1, visited, rect)) {
+                    return true
+                }
+            } finally {
+                recycleCompat(child)
             }
         }
         return false

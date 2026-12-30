@@ -10,8 +10,12 @@ import java.util.Locale
 
 enum class ClickMode {
     SINGLE,
-    REPEAT,
-    SPLIT
+    REPEAT
+}
+
+enum class T1Mode {
+    UNTIL_CLAIMED,
+    FIXED_COUNT
 }
 
 enum class T2ToT3Mode {
@@ -23,6 +27,7 @@ enum class SplitStage {
     NONE,
     ARMED,
     T1,
+    T1_FAIL,
     HANDOFF,
     T2,
     WAITING_T3,
@@ -33,8 +38,12 @@ enum class SplitStage {
 }
 
 data class SplitConfig(
+    val t1Mode: T1Mode = DEFAULT_T1_MODE,
     val t1TapCount: Int = DEFAULT_T1_TAP_COUNT,
     val t1IntervalMs: Long = DEFAULT_T1_INTERVAL_MS,
+    val t1MaxMs: Long = DEFAULT_T1_MAX_MS,
+    val t1ClaimedKeywords: String = DEFAULT_T1_CLAIMED_KEYWORDS,
+    val t1T2OnTimeout: Boolean = DEFAULT_T1_T2_ON_TIMEOUT,
     val handoffDelayMs: Long = DEFAULT_HANDOFF_DELAY_MS,
     val t2ToT3Mode: T2ToT3Mode = T2ToT3Mode.WAIT_TEXT,
     val waitText: String = DEFAULT_WAIT_TEXT,
@@ -45,12 +54,20 @@ data class SplitConfig(
     val fixedDelayMs: Long = DEFAULT_FIXED_DELAY_MS
 ) {
     companion object {
+        val DEFAULT_T1_MODE = T1Mode.UNTIL_CLAIMED
         const val MIN_T1_TAP_COUNT = 1
-        const val MAX_T1_TAP_COUNT = 5
-        const val DEFAULT_T1_TAP_COUNT = 1
-        const val MIN_T1_INTERVAL_MS = 10L
+        const val MAX_T1_TAP_COUNT = 15
+        const val DEFAULT_T1_TAP_COUNT = 5
+        const val MIN_T1_INTERVAL_MS = 80L
         const val MAX_T1_INTERVAL_MS = 5_000L
         const val DEFAULT_T1_INTERVAL_MS = 150L
+        const val MIN_T1_MAX_MS = 200L
+        const val MAX_T1_MAX_MS = 60_000L
+        const val DEFAULT_T1_MAX_MS = 5_000L
+        const val DEFAULT_T1_CLAIMED_KEYWORDS = "Pakai,Diklaim,Terklaim"
+        const val DEFAULT_T1_T2_ON_TIMEOUT = false
+        const val T1_CLAIM_BOX_HALF_WIDTH_PX = 150
+        const val T1_CLAIM_BOX_HALF_HEIGHT_PX = 100
         const val MIN_HANDOFF_DELAY_MS = 0L
         const val MAX_HANDOFF_DELAY_MS = 30_000L
         const val DEFAULT_HANDOFF_DELAY_MS = 350L
@@ -262,6 +279,24 @@ object ClickSchedule {
     fun parseT1TapCount(raw: String): Int? {
         val value = raw.trim().toIntOrNull() ?: return null
         return value.takeIf { it in SplitConfig.MIN_T1_TAP_COUNT..SplitConfig.MAX_T1_TAP_COUNT }
+    }
+
+    /**
+     * Parses a comma-separated list of claimed voucher keywords (trimmed, non-empty,
+     * deduplicated case-insensitively while preserving order).
+     */
+    fun parseClaimedKeywords(raw: String): List<String> {
+        val seen = LinkedHashSet<String>()
+        val result = mutableListOf<String>()
+        for (part in raw.split(',')) {
+            val trimmed = part.trim()
+            if (trimmed.isEmpty()) continue
+            val lower = trimmed.lowercase(Locale.ROOT)
+            if (seen.add(lower)) {
+                result.add(trimmed)
+            }
+        }
+        return result
     }
 
     fun parseBoundedLong(raw: String, min: Long, max: Long): Long? {

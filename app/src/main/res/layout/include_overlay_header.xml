@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/overlayHeader"
+    android:layout_width="match_parent"
+    android:layout_height="28dp"
+    android:gravity="center_vertical"
+    android:orientation="horizontal">
+
+    <ImageView
+        android:layout_width="16dp"
+        android:layout_height="16dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/ic_drag_handle" />
+
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/overlayTitleText"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:layout_weight="1"
+        android:maxLines="1"
+        android:text="@string/overlay_title"
+        android:textAppearance="?attr/textAppearanceTitleSmall"
+        android:textColor="?attr/colorOnSurface"
+        android:textSize="13sp" />
+
+    <ImageButton
+        android:id="@+id/overlayCollapseButton"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/overlay_action_collapse"
+        android:padding="5dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_collapse" />
+
+    <ImageButton
+        android:id="@+id/overlayCloseButton"
+        android:layout_width="28dp"
+        android:layout_height="28dp"
+        android:layout_marginStart="2dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/overlay_action_close"
+        android:padding="5dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_close" />
+</LinearLayout>

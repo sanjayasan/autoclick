@@ -288,4 +288,30 @@ class NetworkProbeTest {
             noPriceTracker.evaluate(CheckoutSnapshot(true, btnBounds, false, price0), 25L).decision
         )
     }
+
+    @Test
+    fun claimedKeywordBox_matchesStrictlyInsideT1BoundingBox() {
+        val box = NodeInspector.createCenteredBox(centerX = 900, centerY = 1200)
+        assertEquals(ScreenBounds(750, 1100, 1050, 1300), box)
+
+        val insideButton = ScreenBounds(830, 1160, 970, 1240)
+        val overlappingEdgeButton = ScreenBounds(1040, 1160, 1200, 1240) // center x=1120 > 1050
+        val adjacentVoucherBelow = ScreenBounds(830, 1380, 970, 1460)
+        val wideParentContainer = ScreenBounds(0, 1000, 1080, 1500)
+
+        assertTrue(NodeInspector.isNodeCenterInBox(insideButton, box))
+        assertFalse(NodeInspector.isNodeCenterInBox(overlappingEdgeButton, box))
+        assertFalse(NodeInspector.isNodeCenterInBox(adjacentVoucherBelow, box))
+        assertTrue(NodeInspector.boundsIntersects(wideParentContainer, box))
+        assertTrue(NodeInspector.boundsIntersects(overlappingEdgeButton, box))
+        assertFalse(NodeInspector.boundsIntersects(adjacentVoucherBelow, box))
+
+        val keywords = ClickSchedule.parseClaimedKeywords(SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS)
+        assertTrue(NodeInspector.matchesClaimedKeyword("Pakai", null, isVisibleToUser = true, keywords = keywords))
+        assertTrue(NodeInspector.matchesClaimedKeyword(null, "Sudah Diklaim", isVisibleToUser = true, keywords = keywords))
+        assertTrue(NodeInspector.matchesClaimedKeyword("TERKLAIM", null, isVisibleToUser = true, keywords = keywords))
+        assertFalse(NodeInspector.matchesClaimedKeyword("Klaim", null, isVisibleToUser = true, keywords = keywords))
+        assertFalse(NodeInspector.matchesClaimedKeyword("Pakai", null, isVisibleToUser = false, keywords = keywords))
+        assertFalse(NodeInspector.matchesClaimedKeyword("Pakai", null, isVisibleToUser = true, keywords = emptyList()))
+    }
 }

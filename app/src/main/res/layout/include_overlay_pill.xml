@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/collapsedPill"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:clickable="true"
+    android:focusable="false"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="8dp"
+    android:paddingTop="4dp"
+    android:paddingEnd="4dp"
+    android:paddingBottom="4dp"
+    android:visibility="gone">
+
+    <View
+        android:id="@+id/collapsedStatusDot"
+        android:layout_width="7dp"
+        android:layout_height="7dp"
+        android:background="@drawable/bg_status_dot" />
+
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/collapsedClockText"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:fontFamily="monospace"
+        android:fontFeatureSettings="tnum"
+        android:maxLines="1"
+        android:text="@string/overlay_clock_unsynced"
+        android:textColor="?attr/colorOnSurface"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <com.google.android.material.textview.MaterialTextView
+        android:id="@+id/collapsedStateLabel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="5dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:text="@string/overlay_pill_idle"
+        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textSize="10sp"
+        android:textStyle="bold" />
+
+    <ImageButton
+        android:id="@+id/collapsedActionButton"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:layout_marginStart="2dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/overlay_pill_start_action"
+        android:padding="5dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_play" />
+
+    <ImageButton
+        android:id="@+id/collapsedExpandButton"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/overlay_action_expand"
+        android:padding="5dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_expand" />
+</LinearLayout>

@@ -23,11 +23,21 @@
 
     <string name="floating_window_open">Open Floating Window</string>
     <string name="floating_window_close">Close Floating Window</string>
-    <string name="floating_window_disabled_prompt">Enable Accessibility Service above to unlock the floating window.</string>
+    <string name="floating_window_disabled_prompt">Enable Accessibility Service above to unlock the floating overlays.</string>
     <string name="floating_window_open_failed">Could not show floating window. Check that Accessibility Service is active.</string>
     <string name="settings_open_failed">Unable to open system settings on this device.</string>
 
+    <string name="launcher_basic_title">Basic AutoClick</string>
+    <string name="launcher_basic_subtitle">Single | Repeat timer</string>
+    <string name="launcher_split_title">Split Voucher</string>
+    <string name="launcher_split_subtitle">T1 &#8594; T2 &#8594; T3 split-screen</string>
+    <string name="launcher_active_badge">Active</string>
+    <string name="launcher_action_open">Open</string>
+    <string name="launcher_action_close">Close</string>
+
     <string name="overlay_title">AutoClick</string>
+    <string name="overlay_title_basic">AutoClick</string>
+    <string name="overlay_title_split">Split Voucher</string>
     <string name="overlay_action_collapse">Collapse</string>
     <string name="overlay_action_expand">Expand</string>
     <string name="overlay_action_close">Close</string>
@@ -73,8 +83,15 @@
     <string name="overlay_split_coord_unset">Unset</string>
     <string name="overlay_split_coord_editing">(%1$d,%2$d) *</string>
     <string name="overlay_split_coord_locked">(%1$d,%2$d)</string>
-    <string name="overlay_split_t1_count_label">T1 taps (1–5)</string>
-    <string name="overlay_split_t1_interval_label">Int (ms)</string>
+    <string name="overlay_split_t1_mode_label">T1 claim mode</string>
+    <string name="overlay_split_t1_mode_until_claimed">Until claimed</string>
+    <string name="overlay_split_t1_mode_fixed_count">Fixed count</string>
+    <string name="overlay_split_t1_count_label">T1 taps (1&#8211;15)</string>
+    <string name="overlay_split_t1_interval_label">T1 int (ms)</string>
+    <string name="overlay_split_t1_max_label">T1 max (ms)</string>
+    <string name="overlay_split_t1_t2_on_timeout">T2 on timeout</string>
+    <string name="overlay_split_t1_keywords_label">Claimed keywords (com.shopee.id)</string>
+    <string name="overlay_split_t1_keywords_default">Pakai,Diklaim,Terklaim</string>
     <string name="overlay_split_handoff_label">T1&#8594;T2 delay (ms)</string>
     <string name="overlay_split_t2_t3_label">T2&#8594;T3 trigger</string>
     <string name="overlay_split_wait_text_mode">Wait Text</string>
@@ -97,8 +114,10 @@
     <string name="overlay_status_invalid_time">Enter a valid time (HH:mm:ss.SSS).</string>
     <string name="overlay_status_invalid_interval">Interval must be 10&#8211;3,600,000 ms.</string>
     <string name="overlay_status_invalid_duration">Duration must be 1&#8211;86,400,000 ms.</string>
-    <string name="overlay_status_invalid_split_count">T1 taps must be 1&#8211;5.</string>
-    <string name="overlay_status_invalid_split_interval">T1 interval must be 10&#8211;5,000 ms.</string>
+    <string name="overlay_status_invalid_split_count">T1 taps must be 1&#8211;15.</string>
+    <string name="overlay_status_invalid_split_interval">T1 interval must be 80&#8211;5,000 ms.</string>
+    <string name="overlay_status_invalid_split_t1_max">T1 max must be 200&#8211;60,000 ms.</string>
+    <string name="overlay_status_invalid_split_t1_keywords">Enter at least one claimed keyword.</string>
     <string name="overlay_status_invalid_split_handoff">Handoff delay must be 0&#8211;30,000 ms.</string>
     <string name="overlay_status_invalid_split_watch_text">Enter watch text for T2&#8594;T3.</string>
     <string name="overlay_status_invalid_split_max_price">Max Rp must be blank or at least 1.</string>
@@ -113,7 +132,9 @@
     <string name="overlay_status_armed_split_tomorrow">Armed &#183; Split Tmr %1$s %2$s (in %3$s)</string>
     <string name="overlay_status_running">Clicking&#8230; %1$d taps</string>
     <string name="overlay_status_running_single">Clicking&#8230;</string>
-    <string name="overlay_status_split_t1">T1 &#183; Firing Claim (%1$d tap(s))</string>
+    <string name="overlay_status_split_t1">T1 &#183; Claiming (%1$d taps)</string>
+    <string name="overlay_status_split_t1_fixed">T1 &#183; Firing Claim (%1$d/%2$d)</string>
+    <string name="overlay_status_split_t1_fail">T1 failed &#183; Not claimed (%1$d taps)</string>
     <string name="overlay_status_split_handoff">Handoff &#183; Waiting %1$d ms</string>
     <string name="overlay_status_split_t2">T2 &#183; Firing Enter</string>
     <string name="overlay_status_split_wait_text">Waiting T3 &#183; \"%1$s\"</string>
@@ -135,7 +156,8 @@
     <string name="overlay_pill_place_t1">PIN1</string>
     <string name="overlay_pill_place_t2">PIN2</string>
     <string name="overlay_pill_place_t3">PIN3</string>
-    <string name="overlay_pill_split_t1">T1</string>
+    <string name="overlay_pill_split_t1">T1:%1$d</string>
+    <string name="overlay_pill_split_t1_fail">T1:FAIL</string>
     <string name="overlay_pill_split_handoff">HND</string>
     <string name="overlay_pill_split_t2">T2</string>
     <string name="overlay_pill_split_wait">W:T3</string>

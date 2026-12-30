@@ -168,8 +168,9 @@ class ClickScheduleTest {
     fun parseSplitBounds_validateTapCountAndDelays() {
         assertEquals(1, ClickSchedule.parseT1TapCount("1"))
         assertEquals(5, ClickSchedule.parseT1TapCount("5"))
+        assertEquals(15, ClickSchedule.parseT1TapCount("15"))
         assertNull(ClickSchedule.parseT1TapCount("0"))
-        assertNull(ClickSchedule.parseT1TapCount("6"))
+        assertNull(ClickSchedule.parseT1TapCount("16"))
         assertNull(ClickSchedule.parseT1TapCount("x"))
 
         assertEquals(100L, ClickSchedule.parseBoundedLong("100", 0L, 30_000L))
@@ -179,9 +180,31 @@ class ClickScheduleTest {
         assertNull(ClickSchedule.parseBoundedLong("30001", 0L, 30_000L))
 
         val defaults = SplitConfig()
+        assertEquals(T1Mode.UNTIL_CLAIMED, defaults.t1Mode)
+        assertEquals(5, defaults.t1TapCount)
+        assertEquals(150L, defaults.t1IntervalMs)
+        assertEquals(80L, SplitConfig.MIN_T1_INTERVAL_MS)
+        assertEquals(5_000L, defaults.t1MaxMs)
+        assertEquals("Pakai,Diklaim,Terklaim", defaults.t1ClaimedKeywords)
+        assertFalse(defaults.t1T2OnTimeout)
         assertEquals(50L, defaults.postDetectDelayMs)
         assertTrue(defaults.waitPrice)
         assertNull(defaults.maxPriceRp)
+        assertNull(
+            ClickSchedule.parseBoundedLong(
+                "79",
+                SplitConfig.MIN_T1_INTERVAL_MS,
+                SplitConfig.MAX_T1_INTERVAL_MS
+            )
+        )
+        assertEquals(
+            80L,
+            ClickSchedule.parseBoundedLong(
+                "80",
+                SplitConfig.MIN_T1_INTERVAL_MS,
+                SplitConfig.MAX_T1_INTERVAL_MS
+            )
+        )
         assertNull(
             ClickSchedule.parseBoundedLong(
                 "0",
@@ -197,5 +220,14 @@ class ClickScheduleTest {
                 SplitConfig.MAX_MAX_PRICE_RP
             )
         )
+    }
+
+    @Test
+    fun parseClaimedKeywords_trimsFiltersAndDeduplicatesCaseInsensitively() {
+        assertEquals(
+            listOf("Pakai", "Diklaim", "Terklaim"),
+            ClickSchedule.parseClaimedKeywords("Pakai, Diklaim , Terklaim, pakai, , ")
+        )
+        assertEquals(emptyList<String>(), ClickSchedule.parseClaimedKeywords("  , , "))
     }
 }

@@ -14,6 +14,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textview.MaterialTextView
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +31,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var batteryStatusBadge: MaterialTextView
     private lateinit var batteryOptimizationButton: MaterialButton
     private lateinit var floatingWindowPromptText: MaterialTextView
-    private lateinit var floatingWindowButton: MaterialButton
+
+    private lateinit var launchBasicCard: MaterialCardView
+    private lateinit var launchBasicActiveBadge: MaterialTextView
+    private lateinit var launchBasicButton: MaterialButton
+
+    private lateinit var launchSplitCard: MaterialCardView
+    private lateinit var launchSplitActiveBadge: MaterialTextView
+    private lateinit var launchSplitButton: MaterialButton
 
     private var uiScope: CoroutineScope? = null
 
@@ -55,7 +63,14 @@ class MainActivity : AppCompatActivity() {
         batteryStatusBadge = findViewById(R.id.batteryStatusBadge)
         batteryOptimizationButton = findViewById(R.id.batteryOptimizationButton)
         floatingWindowPromptText = findViewById(R.id.floatingWindowPromptText)
-        floatingWindowButton = findViewById(R.id.floatingWindowButton)
+
+        launchBasicCard = findViewById(R.id.launchBasicCard)
+        launchBasicActiveBadge = findViewById(R.id.launchBasicActiveBadge)
+        launchBasicButton = findViewById(R.id.launchBasicButton)
+
+        launchSplitCard = findViewById(R.id.launchSplitCard)
+        launchSplitActiveBadge = findViewById(R.id.launchSplitActiveBadge)
+        launchSplitButton = findViewById(R.id.launchSplitButton)
 
         accessibilitySettingsButton.setOnClickListener {
             openAccessibilitySettings()
@@ -65,15 +80,13 @@ class MainActivity : AppCompatActivity() {
             openBatteryOptimizationSettings()
         }
 
-        floatingWindowButton.setOnClickListener {
-            if (!AutoClickAccessibilityService.toggleOverlay()) {
-                Toast.makeText(
-                    this,
-                    R.string.floating_window_open_failed,
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
+        val toggleBasic = View.OnClickListener { toggleOverlay(OverlayKind.BASIC) }
+        launchBasicCard.setOnClickListener(toggleBasic)
+        launchBasicButton.setOnClickListener(toggleBasic)
+
+        val toggleSplit = View.OnClickListener { toggleOverlay(OverlayKind.SPLIT) }
+        launchSplitCard.setOnClickListener(toggleSplit)
+        launchSplitButton.setOnClickListener(toggleSplit)
     }
 
     override fun onStart() {
@@ -83,11 +96,11 @@ class MainActivity : AppCompatActivity() {
         scope.launch {
             combine(
                 AutoClickAccessibilityService.isServiceConnected,
-                AutoClickAccessibilityService.isOverlayVisible
-            ) { connected, overlayVisible ->
-                connected to overlayVisible
-            }.collect { (connected, overlayVisible) ->
-                updateServiceUi(connected, overlayVisible)
+                AutoClickAccessibilityService.activeOverlay
+            ) { connected, activeOverlay ->
+                connected to activeOverlay
+            }.collect { (connected, activeOverlay) ->
+                updateServiceUi(connected, activeOverlay)
             }
         }
     }
@@ -96,7 +109,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateServiceUi(
             AutoClickAccessibilityService.isServiceConnected.value,
-            AutoClickAccessibilityService.isOverlayVisible.value
+            AutoClickAccessibilityService.activeOverlay.value
         )
         updateBatteryStatusUi()
     }
@@ -107,17 +120,23 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    private fun updateServiceUi(connected: Boolean, overlayVisible: Boolean) {
+    private fun toggleOverlay(kind: OverlayKind) {
+        if (!AutoClickAccessibilityService.toggleOverlay(kind)) {
+            Toast.makeText(
+                this,
+                R.string.floating_window_open_failed,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun updateServiceUi(connected: Boolean, activeOverlay: OverlayKind?) {
         if (connected) {
             accessibilityStatusBadge.setText(R.string.accessibility_status_active)
             applyPillColors(
                 accessibilityStatusBadge,
                 com.google.android.material.R.attr.colorPrimaryContainer,
                 com.google.android.material.R.attr.colorOnPrimaryContainer
-            )
-            floatingWindowButton.isEnabled = true
-            floatingWindowButton.setText(
-                if (overlayVisible) R.string.floating_window_close else R.string.floating_window_open
             )
             floatingWindowPromptText.visibility = View.GONE
         } else {
@@ -127,9 +146,46 @@ class MainActivity : AppCompatActivity() {
                 com.google.android.material.R.attr.colorErrorContainer,
                 com.google.android.material.R.attr.colorOnErrorContainer
             )
-            floatingWindowButton.isEnabled = false
-            floatingWindowButton.setText(R.string.floating_window_open)
             floatingWindowPromptText.visibility = View.VISIBLE
+        }
+
+        updateLauncherRow(
+            card = launchBasicCard,
+            activeBadge = launchBasicActiveBadge,
+            button = launchBasicButton,
+            serviceConnected = connected,
+            isActive = connected && activeOverlay == OverlayKind.BASIC
+        )
+        updateLauncherRow(
+            card = launchSplitCard,
+            activeBadge = launchSplitActiveBadge,
+            button = launchSplitButton,
+            serviceConnected = connected,
+            isActive = connected && activeOverlay == OverlayKind.SPLIT
+        )
+    }
+
+    private fun updateLauncherRow(
+        card: MaterialCardView,
+        activeBadge: MaterialTextView,
+        button: MaterialButton,
+        serviceConnected: Boolean,
+        isActive: Boolean
+    ) {
+        card.isEnabled = serviceConnected
+        card.alpha = if (serviceConnected) 1.0f else 0.55f
+        button.isEnabled = serviceConnected
+        button.setText(if (isActive) R.string.launcher_action_close else R.string.launcher_action_open)
+
+        if (isActive) {
+            activeBadge.visibility = View.VISIBLE
+            applyPillColors(
+                activeBadge,
+                com.google.android.material.R.attr.colorPrimaryContainer,
+                com.google.android.material.R.attr.colorOnPrimaryContainer
+            )
+        } else {
+            activeBadge.visibility = View.GONE
         }
     }
 
