@@ -120,7 +120,9 @@ object ClickSchedule {
     const val SINGLE_TAP_STROKE_DURATION_MS = 35L
     const val DEFAULT_INTERVAL_MS = 100L
     const val DEFAULT_DURATION_MS = 5_000L
-    const val BUSY_WAIT_WINDOW_MS = 20L
+    const val BUSY_WAIT_WINDOW_MS = 25L
+    const val PRE_SNAPSHOT_LEAD_MS = 250L
+    const val PRE_SNAPSHOT_MIN_REMAINING_MS = 300L
 
     private val CLOCK_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)

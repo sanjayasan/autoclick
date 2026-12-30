@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -110,6 +111,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     protected var runPhase = RunPhase.IDLE
         private set
     protected var armedTarget: ResolvedTarget? = null
+        private set
+    @Volatile
+    protected var armedTargetElapsedMs: Long = 0L
         private set
     protected val runGeneration = AtomicInteger(0)
     protected val tapsDispatched = AtomicInteger(0)
@@ -351,6 +355,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         runJob?.cancel()
         runJob = null
         armedTarget = null
+        armedTargetElapsedMs = 0L
         runPhase = RunPhase.IDLE
         restoreExpandedAfterPlacement = false
 
@@ -385,6 +390,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     protected abstract fun modeInputs(): List<EditText>
     protected abstract fun resolveMarkerForInspector(): TargetSlot?
     protected abstract fun prepareRun(): PreparedRun?
+    protected open fun preSnapshotLeadMs(prepared: PreparedRun): Long = 0L
+    protected open fun preSnapshotMinRemainingMs(prepared: PreparedRun): Long =
+        ClickSchedule.PRE_SNAPSHOT_MIN_REMAINING_MS
+    protected open suspend fun onBeforeTargetTime(
+        runToken: Int,
+        resolved: ResolvedTarget,
+        prepared: PreparedRun,
+        targetElapsedMs: Long
+    ) {}
+    protected open fun autoPostRunningBeforeExecute(prepared: PreparedRun): Boolean = true
     protected abstract suspend fun executeModeRun(
         runToken: Int,
         resolved: ResolvedTarget,
@@ -428,6 +443,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         statusView.text = message
         statusView.setTextColor(errorColor(statusView))
         statusView.visibility = View.VISIBLE
+    }
+
+    protected fun notifyRunStarted(runToken: Int) {
+        host.mainHandler.post {
+            if (runGeneration.get() == runToken && runPhase == RunPhase.ARMED) {
+                runPhase = RunPhase.RUNNING
+                updateRunUi()
+                updateRunStatusLine(host.ntpClient.currentInternetTimeMs())
+            }
+        }
     }
 
     protected fun postToMainIfActiveRun(runToken: Int, action: () -> Unit) {
@@ -1469,28 +1494,52 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         runJob = host.scope.launch(Dispatchers.Default) {
             var outcome: RunOutcome? = null
             try {
-                // Phase 1: sleep coarsely with coroutine delay until ~20 ms before target.
+                val leadMs = preSnapshotLeadMs(prepared)
+                val minPreSnapRemainingMs = preSnapshotMinRemainingMs(prepared)
+                val initialNowMs = host.ntpClient.currentInternetTimeMs() ?: return@launch
+                val initialRemainingMs = resolved.targetEpochMs - initialNowMs
+                var targetElapsedMs = SystemClock.elapsedRealtime() + initialRemainingMs
+                armedTargetElapsedMs = targetElapsedMs
+
+                // Pre-snapshot wakeup: when armed with > 300ms remaining, wake up ~250ms before
+                // target time to capture initial Accessibility state off the T=0 critical path.
+                if (leadMs > 0L && initialRemainingMs > minPreSnapRemainingMs) {
+                    while (isActive) {
+                        val nowMs = host.ntpClient.currentInternetTimeMs() ?: return@launch
+                        targetElapsedMs = SystemClock.elapsedRealtime() + (resolved.targetEpochMs - nowMs)
+                        val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
+                        if (remainingMs <= leadMs) break
+                        delay(minOf(remainingMs - leadMs, WAIT_SLICE_MS))
+                    }
+                    if (!isActive) return@launch
+                    armedTargetElapsedMs = targetElapsedMs
+                    if (targetElapsedMs - SystemClock.elapsedRealtime() > ClickSchedule.BUSY_WAIT_WINDOW_MS) {
+                        onBeforeTargetTime(runToken, resolved, prepared, targetElapsedMs)
+                    }
+                }
+
+                // Phase 1: sleep coarsely with coroutine delay until ~25ms before target deadline.
                 while (isActive) {
                     val nowMs = host.ntpClient.currentInternetTimeMs() ?: return@launch
-                    val remainingMs = resolved.targetEpochMs - nowMs
+                    targetElapsedMs = SystemClock.elapsedRealtime() + (resolved.targetEpochMs - nowMs)
+                    val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
                     if (remainingMs <= ClickSchedule.BUSY_WAIT_WINDOW_MS) break
                     delay(minOf(remainingMs - ClickSchedule.BUSY_WAIT_WINDOW_MS, WAIT_SLICE_MS))
                 }
 
-                // Phase 2: busy-check against elapsedRealtime()-backed internet time.
-                while (isActive) {
-                    val nowMs = host.ntpClient.currentInternetTimeMs() ?: return@launch
-                    if (nowMs >= resolved.targetEpochMs) break
+                // Phase 2: tight yield/spin check against monotonic elapsedRealtime() deadline
+                // on this background dispatcher (never blocking the main UI thread).
+                val finalNowMs = host.ntpClient.currentInternetTimeMs() ?: return@launch
+                targetElapsedMs = SystemClock.elapsedRealtime() + (resolved.targetEpochMs - finalNowMs)
+                armedTargetElapsedMs = targetElapsedMs
+                while (isActive && SystemClock.elapsedRealtime() < targetElapsedMs) {
+                    Thread.yield()
                 }
 
                 if (!isActive) return@launch
 
-                host.mainHandler.post {
-                    if (runGeneration.get() == runToken && runPhase == RunPhase.ARMED) {
-                        runPhase = RunPhase.RUNNING
-                        updateRunUi()
-                        updateRunStatusLine(host.ntpClient.currentInternetTimeMs())
-                    }
+                if (autoPostRunningBeforeExecute(prepared)) {
+                    notifyRunStarted(runToken)
                 }
 
                 outcome = executeModeRun(runToken, resolved, prepared)
@@ -1512,6 +1561,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private fun finishRun(outcome: RunOutcome) {
         runJob = null
         armedTarget = null
+        armedTargetElapsedMs = 0L
         runPhase = RunPhase.IDLE
         markers.setAllRunning(false)
         onRunCompleted(outcome)

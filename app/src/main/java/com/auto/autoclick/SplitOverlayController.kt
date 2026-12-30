@@ -58,6 +58,17 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         val detail: String
     )
 
+    private data class PreRunSnapshot(
+        val runToken: Int,
+        val preCaptured: Boolean,
+        val capturedAtElapsedMs: Long,
+        val initialBoxTexts: List<String>,
+        val initialAnchors: List<String>,
+        val initialClassName: String?,
+        val boxNodes: List<T1BoxNode>,
+        val hasEnabledKlaimInBox: Boolean
+    )
+
     override val kind: OverlayKind = OverlayKind.SPLIT
     override val layoutResId: Int = R.layout.overlay_split
     override val panelTitleRes: Int = R.string.overlay_title_split
@@ -84,6 +95,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     @Volatile
     private var t1InitialClassName: String? = null
     private val pageClassChangeRef = AtomicReference<PageClassChange?>(null)
+    private val preRunSnapshotRef = AtomicReference<PreRunSnapshot?>(null)
     private val lastPermissionEventElapsedMs = AtomicLong(Long.MIN_VALUE)
     private val t1WakeupChannel = Channel<Unit>(capacity = Channel.CONFLATED)
     private val recentToastLock = Any()
@@ -582,6 +594,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         activeSplitConfig = validated
         splitStage = SplitStage.ARMED
         splitT1TapCount = 0
+        preRunSnapshotRef.set(null)
 
         return SplitRunConfig(
             config = validated,
@@ -591,6 +604,51 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             t2Y = t2.rawY,
             t3X = t3.rawX,
             t3Y = t3.rawY
+        )
+    }
+
+    override fun preSnapshotLeadMs(prepared: PreparedRun): Long {
+        val config = (prepared as SplitRunConfig).config
+        return if (config.t1Mode == T1Mode.UNTIL_CLAIMED &&
+            (config.t1TriggerOnPageChange || config.t1PauseWhileClaiming)
+        ) {
+            ClickSchedule.PRE_SNAPSHOT_LEAD_MS
+        } else {
+            0L
+        }
+    }
+
+    override fun autoPostRunningBeforeExecute(prepared: PreparedRun): Boolean = false
+
+    override suspend fun onBeforeTargetTime(
+        runToken: Int,
+        resolved: ResolvedTarget,
+        prepared: PreparedRun,
+        targetElapsedMs: Long
+    ) {
+        val run = prepared as SplitRunConfig
+        val config = run.config
+        if (config.t1Mode != T1Mode.UNTIL_CLAIMED) return
+
+        val snapElapsed = SystemClock.elapsedRealtime()
+        val snapshot = scanT1(
+            centerX = run.t1X.roundToInt(),
+            centerY = run.t1Y.roundToInt(),
+            buttonKeywords = emptyList(),
+            popupKeywords = emptyList(),
+            collectVisibleTexts = config.t1TriggerOnPageChange
+        )
+        preRunSnapshotRef.set(
+            PreRunSnapshot(
+                runToken = runToken,
+                preCaptured = true,
+                capturedAtElapsedMs = snapElapsed,
+                initialBoxTexts = snapshot.boxTexts,
+                initialAnchors = snapshot.allVisibleTexts,
+                initialClassName = latestShopeeNonDialogClassName,
+                boxNodes = snapshot.boxNodes,
+                hasEnabledKlaimInBox = snapshot.hasEnabledKlaimInBox
+            )
         )
     }
 
@@ -605,12 +663,27 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         // Step 1: T1 (Claim) — either "Until claimed" (default) or "Fixed count" (1-15).
         val t1StrokeMs = ClickSchedule.computeSafeStrokeDurationMs(config.t1IntervalMs)
         var t1Taps = 0
-        postSplitStage(runToken, SplitStage.T1, t1Taps)
 
         if (config.t1Mode == T1Mode.UNTIL_CLAIMED) {
-            val t1StartElapsed = SystemClock.elapsedRealtime()
-            t1RunStartElapsedMs = t1StartElapsed
-            val t1DeadlineElapsed = t1StartElapsed + config.t1MaxMs
+            // Fire TAP #1 IMMEDIATELY at target time with zero getWindows()/node traversal IPC
+            // and zero logger/UI allocations ahead of dispatchGesture().
+            val targetElapsed = armedTargetElapsedMs.takeIf { it > 0L } ?: SystemClock.elapsedRealtime()
+            val tap1DispatchElapsed = SystemClock.elapsedRealtime()
+            val tap1Dispatched = host.dispatchTap(run.t1X, run.t1Y, t1StrokeMs)
+            val tap1CallReturnElapsed = SystemClock.elapsedRealtime()
+
+            notifyRunStarted(runToken)
+            if (tap1Dispatched) {
+                t1Taps = 1
+                currentT1TapsDispatched = 1
+                tapsDispatched.incrementAndGet()
+            } else {
+                currentT1TapsDispatched = 0
+            }
+            postSplitStage(runToken, SplitStage.T1, t1Taps)
+
+            t1RunStartElapsedMs = targetElapsed
+            val t1DeadlineElapsed = tap1DispatchElapsed + config.t1MaxMs
             val buttonKeywords = ClickSchedule.parseClaimedKeywords(config.t1ClaimedKeywords)
             val popupKeywords = ClickSchedule.parseClaimedKeywords(config.t1PopupKeywords)
             val t1CenterX = run.t1X.roundToInt()
@@ -633,129 +706,267 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 popupKeywords = popupKeywords
             )
 
+            val tap1DriftMs = tap1DispatchElapsed - targetElapsed
+            val tap1IpcMs = (tap1CallReturnElapsed - tap1DispatchElapsed).coerceAtLeast(0L)
+            if (tap1Dispatched) {
+                t1Logger.log(
+                    relMs = tap1DriftMs,
+                    message = "TAP #1 dispatch (${formatSignedMs(tap1DriftMs)} from target) ipc=${tap1IpcMs}ms"
+                )
+            } else {
+                t1Logger.log(
+                    relMs = tap1DriftMs,
+                    message = "TAP #1 dispatch SKIPPED (${formatSignedMs(tap1DriftMs)} from target) ipc=${tap1IpcMs}ms"
+                )
+            }
+
             var claimed = false
             var permissionAborted = false
             var exitReason = "CANCELLED"
-            var lastTapElapsed: Long? = null
+            var lastTapElapsed: Long? = if (tap1Dispatched) tap1DispatchElapsed else null
+            var lastTapDispatchedThisIter = tap1Dispatched
+            var lastTapDispatchElapsedThisIter = tap1DispatchElapsed
             var lastLoggedBoxSig: String? = null
             var lastSnapshot: T1WindowSnapshot? = null
             var sawKlaimBeforeTap = false
             var isHolding = false
             var holdStartElapsed = 0L
+            var initialBoxTexts: List<String> = emptyList()
             var initialAnchors: List<String> = emptyList()
             var initialClassName: String? = null
+            var hasInitialSnapshot = false
+
+            val preSnap = preRunSnapshotRef.getAndSet(null)?.takeIf { it.runToken == runToken }
+            if (preSnap != null) {
+                initialBoxTexts = preSnap.initialBoxTexts
+                initialAnchors = preSnap.initialAnchors
+                initialClassName = preSnap.initialClassName
+                sawKlaimBeforeTap = preSnap.hasEnabledKlaimInBox
+                hasInitialSnapshot = config.t1TriggerOnPageChange
+                if (preSnap.boxNodes.isNotEmpty()) {
+                    t1Logger.recordBoxLabels(preSnap.boxNodes)
+                }
+                if (config.t1TriggerOnPageChange) {
+                    t1Logger.setInitialPageSnapshot(
+                        anchorCount = initialAnchors.size,
+                        className = initialClassName,
+                        sampleAnchors = initialAnchors,
+                        preSnapshotBeforeTarget = true,
+                        boxTextCount = initialBoxTexts.size,
+                        snapshotRelMs = preSnap.capturedAtElapsedMs - targetElapsed
+                    )
+                }
+                t1Logger.logBox(
+                    relMs = preSnap.capturedAtElapsedMs - targetElapsed,
+                    tag = "pre",
+                    nodes = preSnap.boxNodes
+                )
+                lastLoggedBoxSig = boxSignature(preSnap.boxNodes)
+            } else if (config.t1TriggerOnPageChange) {
+                // Armed with <= 300ms remaining: capture baseline right after TAP #1 dispatch
+                // (while the gesture stroke is already in flight) so TAP #1 is never delayed.
+                val afterTapSnapElapsed = SystemClock.elapsedRealtime()
+                val afterTapSnap = scanT1(
+                    centerX = t1CenterX,
+                    centerY = t1CenterY,
+                    buttonKeywords = emptyList(),
+                    popupKeywords = emptyList(),
+                    collectVisibleTexts = true
+                )
+                lastSnapshot = afterTapSnap
+                initialBoxTexts = afterTapSnap.boxTexts
+                initialAnchors = afterTapSnap.allVisibleTexts
+                initialClassName = latestShopeeNonDialogClassName
+                sawKlaimBeforeTap = afterTapSnap.hasEnabledKlaimInBox
+                hasInitialSnapshot = true
+                t1Logger.recordBoxLabels(afterTapSnap.boxNodes)
+                t1Logger.setInitialPageSnapshot(
+                    anchorCount = initialAnchors.size,
+                    className = initialClassName,
+                    sampleAnchors = initialAnchors,
+                    preSnapshotBeforeTarget = false,
+                    boxTextCount = initialBoxTexts.size,
+                    snapshotRelMs = afterTapSnapElapsed - targetElapsed
+                )
+                t1Logger.logBox(
+                    relMs = afterTapSnapElapsed - targetElapsed,
+                    tag = "post#1",
+                    nodes = afterTapSnap.boxNodes
+                )
+                lastLoggedBoxSig = boxSignature(afterTapSnap.boxNodes)
+            }
 
             drainT1Wakeups()
-            currentT1TapsDispatched = 0
-            t1InitialClassName = null
+            t1InitialClassName = initialClassName
             pageClassChangeRef.set(null)
-            isT1PageChangeEnabled = config.t1TriggerOnPageChange
+            isT1PageChangeEnabled = config.t1TriggerOnPageChange && hasInitialSnapshot
             isT1PollingActive = true
             try {
-                while (currentCoroutineContext().isActive) {
-                    host.awaitGestureIdle(t1StrokeMs + 120L)
-                    if (!currentCoroutineContext().isActive) {
-                        exitReason = "CANCELLED"
-                        return null
-                    }
-
-                    // Single-pass scan immediately BEFORE each tap.
-                    // Popup/toast and page-change checks are active ONLY after tap 1.
-                    val activePopupKeywords = if (t1Taps >= 1) popupKeywords else emptyList()
-                    val beforeTapElapsed = SystemClock.elapsedRealtime()
-                    val beforeTapSnap = scanT1(
-                        centerX = t1CenterX,
-                        centerY = t1CenterY,
-                        buttonKeywords = buttonKeywords,
-                        popupKeywords = activePopupKeywords,
-                        collectVisibleTexts = config.t1TriggerOnPageChange
+                host.awaitGestureIdle(t1StrokeMs + 120L)
+                if (!currentCoroutineContext().isActive) {
+                    exitReason = "CANCELLED"
+                    return null
+                }
+                if (tap1Dispatched) {
+                    val strokeDoneRel = SystemClock.elapsedRealtime() - targetElapsed
+                    t1Logger.log(
+                        relMs = strokeDoneRel,
+                        message = "TAP #1 stroke complete (${formatSignedMs(strokeDoneRel)} from target)"
                     )
-                    lastSnapshot = beforeTapSnap
-                    t1Logger.recordBoxLabels(beforeTapSnap.boxNodes)
+                }
 
-                    if (isPermissionDialogActive(beforeTapSnap, t1StartElapsed)) {
-                        permissionAborted = true
-                        exitReason = "T1:PERM (permission dialog)"
-                        break
-                    }
-                    if (t1Taps >= 1) {
-                        val claimHit = findClaimedHit(
-                            snapshot = beforeTapSnap,
-                            popupKeywords = popupKeywords,
-                            t1StartElapsed = t1StartElapsed,
-                            triggerOnPageChange = config.t1TriggerOnPageChange,
-                            initialAnchors = initialAnchors
-                        )
-                        if (claimHit != null) {
-                            claimed = true
-                            exitReason = "${claimHit.trigger} (${claimHit.detail})"
+                var skipTapDispatch = true
+                while (currentCoroutineContext().isActive) {
+                    if (!skipTapDispatch) {
+                        host.awaitGestureIdle(t1StrokeMs + 120L)
+                        if (!currentCoroutineContext().isActive) {
+                            exitReason = "CANCELLED"
+                            return null
+                        }
+
+                        val preDispatchElapsed = SystemClock.elapsedRealtime()
+                        val pageChangeActive = config.t1TriggerOnPageChange && hasInitialSnapshot
+                        if (config.t1PauseWhileClaiming) {
+                            // Fresh pre-tap Accessibility scan ONLY when pauseWhileClaiming is enabled.
+                            val activePopupKeywords = if (t1Taps >= 1) popupKeywords else emptyList()
+                            val beforeTapSnap = scanT1(
+                                centerX = t1CenterX,
+                                centerY = t1CenterY,
+                                buttonKeywords = buttonKeywords,
+                                popupKeywords = activePopupKeywords,
+                                collectVisibleTexts = config.t1TriggerOnPageChange
+                            )
+                            lastSnapshot = beforeTapSnap
+                            t1Logger.recordBoxLabels(beforeTapSnap.boxNodes)
+
+                            if (isPermissionDialogActive(beforeTapSnap, tap1DispatchElapsed)) {
+                                permissionAborted = true
+                                exitReason = formatExitWithAnchors(
+                                    trigger = "T1:PERM",
+                                    detail = "permission dialog",
+                                    snapshot = beforeTapSnap,
+                                    initialAnchors = initialAnchors,
+                                    includeAnchors = pageChangeActive
+                                )
+                                break
+                            }
+                            if (t1Taps >= 1) {
+                                val claimHit = findClaimedHit(
+                                    snapshot = beforeTapSnap,
+                                    popupKeywords = popupKeywords,
+                                    t1StartElapsed = tap1DispatchElapsed,
+                                    triggerOnPageChange = pageChangeActive,
+                                    initialBoxTexts = initialBoxTexts,
+                                    initialAnchors = initialAnchors
+                                )
+                                if (claimHit != null) {
+                                    claimed = true
+                                    exitReason = "${claimHit.trigger} (${claimHit.detail})"
+                                    break
+                                }
+                            }
+                            sawKlaimBeforeTap = beforeTapSnap.hasEnabledKlaimInBox
+                            val beforeSig = boxSignature(beforeTapSnap.boxNodes)
+                            if (beforeSig != lastLoggedBoxSig) {
+                                t1Logger.logBox(
+                                    relMs = preDispatchElapsed - targetElapsed,
+                                    tag = "pre#${t1Taps + 1}",
+                                    nodes = beforeTapSnap.boxNodes
+                                )
+                                lastLoggedBoxSig = beforeSig
+                            }
+                        } else {
+                            // pauseWhileClaiming == false: skip pre-tap Accessibility IPC scan completely.
+                            if (lastPermissionEventElapsedMs.get() >= tap1DispatchElapsed) {
+                                permissionAborted = true
+                                exitReason = formatExitWithAnchors(
+                                    trigger = "T1:PERM",
+                                    detail = "permission event",
+                                    snapshot = lastSnapshot,
+                                    initialAnchors = initialAnchors,
+                                    includeAnchors = pageChangeActive
+                                )
+                                break
+                            }
+                            if (t1Taps >= 1) {
+                                val memHit = findInMemoryClaimedHit(
+                                    popupKeywords = popupKeywords,
+                                    t1StartElapsed = tap1DispatchElapsed,
+                                    triggerOnPageChange = pageChangeActive,
+                                    snapshot = lastSnapshot,
+                                    initialAnchors = initialAnchors
+                                )
+                                if (memHit != null) {
+                                    claimed = true
+                                    exitReason = "${memHit.trigger} (${memHit.detail})"
+                                    break
+                                }
+                            }
+                        }
+
+                        if (SystemClock.elapsedRealtime() >= t1DeadlineElapsed) {
+                            exitReason = formatExitWithAnchors(
+                                trigger = "T1:FAIL",
+                                detail = "TIMEOUT ${config.t1MaxMs}ms, taps=$t1Taps",
+                                snapshot = lastSnapshot,
+                                initialAnchors = initialAnchors,
+                                includeAnchors = pageChangeActive
+                            )
                             break
                         }
-                    }
-                    if (beforeTapElapsed >= t1DeadlineElapsed) {
-                        exitReason = "T1:FAIL (TIMEOUT ${config.t1MaxMs}ms, taps=$t1Taps)"
-                        break
-                    }
 
-                    // Snapshot the starting com.shopee.id screen immediately BEFORE Tap 1.
-                    if (t1Taps == 0 && config.t1TriggerOnPageChange) {
-                        initialClassName = latestShopeeNonDialogClassName
-                        initialAnchors = beforeTapSnap.outsideBoxTexts
-                        t1InitialClassName = initialClassName
-                        pageClassChangeRef.set(null)
-                        t1Logger.setInitialPageSnapshot(
-                            anchorCount = initialAnchors.size,
-                            className = initialClassName,
-                            sampleAnchors = initialAnchors
-                        )
-                    }
+                        val dispatchElapsed = SystemClock.elapsedRealtime()
+                        val gapMs = lastTapElapsed?.let { dispatchElapsed - it }
+                        val dispatched = host.dispatchTap(run.t1X, run.t1Y, t1StrokeMs)
+                        val callReturnElapsed = SystemClock.elapsedRealtime()
+                        val dispatchRel = dispatchElapsed - targetElapsed
+                        val ipcMs = (callReturnElapsed - dispatchElapsed).coerceAtLeast(0L)
+                        lastTapDispatchedThisIter = dispatched
+                        lastTapDispatchElapsedThisIter = dispatchElapsed
+                        if (dispatched) {
+                            t1Taps++
+                            currentT1TapsDispatched = t1Taps
+                            lastTapElapsed = dispatchElapsed
+                            tapsDispatched.incrementAndGet()
+                            postSplitStage(runToken, SplitStage.T1, t1Taps)
+                            val gapLabel = gapMs?.let { "gap=${it}ms" } ?: "gap=first"
+                            val sawPart = if (config.t1PauseWhileClaiming) " sawKlaim=$sawKlaimBeforeTap" else ""
+                            t1Logger.log(
+                                relMs = dispatchRel,
+                                message = "TAP #$t1Taps dispatch (${formatSignedMs(dispatchRel)} from target) $gapLabel ipc=${ipcMs}ms$sawPart"
+                            )
+                        } else {
+                            t1Logger.log(
+                                relMs = dispatchRel,
+                                message = "TAP_SKIPPED (${formatSignedMs(dispatchRel)} from target) ipc=${ipcMs}ms"
+                            )
+                        }
 
-                    sawKlaimBeforeTap = beforeTapSnap.hasEnabledKlaimInBox
-                    val beforeSig = boxSignature(beforeTapSnap)
-                    if (beforeSig != lastLoggedBoxSig) {
-                        t1Logger.logBox(
-                            relMs = (beforeTapElapsed - t1StartElapsed).coerceAtLeast(0L),
-                            tag = "pre#${t1Taps + 1}",
-                            nodes = beforeTapSnap.boxNodes
-                        )
-                        lastLoggedBoxSig = beforeSig
-                    }
-
-                    val dispatchElapsed = SystemClock.elapsedRealtime()
-                    val gapMs = lastTapElapsed?.let { dispatchElapsed - it }
-                    val dispatched = host.dispatchTap(run.t1X, run.t1Y, t1StrokeMs)
-                    if (dispatched) {
-                        t1Taps++
-                        currentT1TapsDispatched = t1Taps
-                        lastTapElapsed = dispatchElapsed
-                        tapsDispatched.incrementAndGet()
-                        postSplitStage(runToken, SplitStage.T1, t1Taps)
-                        val gapLabel = gapMs?.let { "gap=${it}ms" } ?: "gap=first"
-                        t1Logger.log(
-                            relMs = (dispatchElapsed - t1StartElapsed).coerceAtLeast(0L),
-                            message = "TAP #$t1Taps $gapLabel sawKlaim=$sawKlaimBeforeTap"
-                        )
+                        host.awaitGestureIdle(t1StrokeMs + 120L)
+                        if (!currentCoroutineContext().isActive) {
+                            exitReason = "CANCELLED"
+                            return null
+                        }
+                        if (dispatched) {
+                            val strokeDoneRel = SystemClock.elapsedRealtime() - targetElapsed
+                            t1Logger.log(
+                                relMs = strokeDoneRel,
+                                message = "TAP #$t1Taps stroke complete (${formatSignedMs(strokeDoneRel)} from target)"
+                            )
+                        }
                     } else {
-                        t1Logger.log(
-                            relMs = (dispatchElapsed - t1StartElapsed).coerceAtLeast(0L),
-                            message = "TAP_SKIPPED sawKlaim=$sawKlaimBeforeTap"
-                        )
-                    }
-
-                    host.awaitGestureIdle(t1StrokeMs + 120L)
-                    if (!currentCoroutineContext().isActive) {
-                        exitReason = "CANCELLED"
-                        return null
+                        skipTapDispatch = false
                     }
 
                     // Immediately AFTER each tap finishes, poll every ~25ms (+ onAccessibilityEvent wakeup):
-                    // 1) 3-way OR claim check (BUTTON | TOAST | PAGE_CLASS/PAGE_SWAP)
+                    // 1) OR claim check (TOAST | BUTTON | PAGE_CLASS | BOX_SWAP | PAGE_SWAP)
                     // 2) Optional "Pause while claiming" hold guard when Klaim disappeared or became disabled
-                    val nextTapElapsed = if (dispatched) {
-                        dispatchElapsed + config.t1IntervalMs
+                    val nextTapElapsed = if (lastTapDispatchedThisIter) {
+                        lastTapDispatchElapsedThisIter + config.t1IntervalMs
                     } else {
                         SystemClock.elapsedRealtime() + SPLIT_WAIT_POLL_MS
                     }
+                    val pageChangeActive = config.t1TriggerOnPageChange && hasInitialSnapshot
                     while (currentCoroutineContext().isActive) {
                         drainT1Wakeups()
                         val pollElapsed = SystemClock.elapsedRealtime()
@@ -770,19 +981,25 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                         lastSnapshot = snap
                         t1Logger.recordBoxLabels(snap.boxNodes)
 
-                        val sig = boxSignature(snap)
+                        val sig = boxSignature(snap.boxNodes)
                         if (sig != lastLoggedBoxSig) {
                             t1Logger.logBox(
-                                relMs = (pollElapsed - t1StartElapsed).coerceAtLeast(0L),
+                                relMs = pollElapsed - targetElapsed,
                                 tag = if (isHolding) "hold" else "poll",
                                 nodes = snap.boxNodes
                             )
                             lastLoggedBoxSig = sig
                         }
 
-                        if (isPermissionDialogActive(snap, t1StartElapsed)) {
+                        if (isPermissionDialogActive(snap, tap1DispatchElapsed)) {
                             permissionAborted = true
-                            exitReason = "T1:PERM (permission dialog)"
+                            exitReason = formatExitWithAnchors(
+                                trigger = "T1:PERM",
+                                detail = "permission dialog",
+                                snapshot = snap,
+                                initialAnchors = initialAnchors,
+                                includeAnchors = pageChangeActive
+                            )
                             break
                         }
 
@@ -790,8 +1007,9 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                             val claimHit = findClaimedHit(
                                 snapshot = snap,
                                 popupKeywords = popupKeywords,
-                                t1StartElapsed = t1StartElapsed,
-                                triggerOnPageChange = config.t1TriggerOnPageChange,
+                                t1StartElapsed = tap1DispatchElapsed,
+                                triggerOnPageChange = pageChangeActive,
+                                initialBoxTexts = initialBoxTexts,
                                 initialAnchors = initialAnchors
                             )
                             if (claimHit != null) {
@@ -803,11 +1021,18 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
                         val nowElapsed = SystemClock.elapsedRealtime()
                         if (nowElapsed >= t1DeadlineElapsed) {
-                            exitReason = if (isHolding) {
-                                "T1:FAIL (TIMEOUT_HOLD ${config.t1MaxMs}ms, taps=$t1Taps, held=${nowElapsed - holdStartElapsed}ms)"
+                            val baseDetail = if (isHolding) {
+                                "TIMEOUT_HOLD ${config.t1MaxMs}ms, taps=$t1Taps, held=${nowElapsed - holdStartElapsed}ms"
                             } else {
-                                "T1:FAIL (TIMEOUT ${config.t1MaxMs}ms, taps=$t1Taps)"
+                                "TIMEOUT ${config.t1MaxMs}ms, taps=$t1Taps"
                             }
+                            exitReason = formatExitWithAnchors(
+                                trigger = "T1:FAIL",
+                                detail = baseDetail,
+                                snapshot = snap,
+                                initialAnchors = initialAnchors,
+                                includeAnchors = pageChangeActive
+                            )
                             break
                         }
 
@@ -818,7 +1043,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                                     holdStartElapsed = nowElapsed
                                     val state = if (snap.hasAnyKlaimInBox) "disabled" else "gone"
                                     t1Logger.log(
-                                        relMs = (nowElapsed - t1StartElapsed).coerceAtLeast(0L),
+                                        relMs = nowElapsed - targetElapsed,
                                         message = "HOLD start (Klaim $state after tap #$t1Taps)"
                                     )
                                 }
@@ -831,7 +1056,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                                 val heldMs = nowElapsed - holdStartElapsed
                                 isHolding = false
                                 t1Logger.log(
-                                    relMs = (nowElapsed - t1StartElapsed).coerceAtLeast(0L),
+                                    relMs = nowElapsed - targetElapsed,
                                     message = "HOLD end (Klaim re-enabled after ${heldMs}ms)"
                                 )
                             }
@@ -857,8 +1082,9 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 currentT1TapsDispatched = 0
                 t1InitialClassName = null
                 pageClassChangeRef.set(null)
+                preRunSnapshotRef.set(null)
                 val endElapsed = SystemClock.elapsedRealtime()
-                val relEnd = (endElapsed - t1StartElapsed).coerceAtLeast(0L)
+                val relEnd = endElapsed - targetElapsed
                 lastSnapshot?.let { snap ->
                     t1Logger.logBox(relEnd, "final", snap.boxNodes)
                 }
@@ -881,6 +1107,8 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 return SplitOutcome.T1Failed(t1Taps, t1Logger.buildFailSnippet())
             }
         } else {
+            notifyRunStarted(runToken)
+            postSplitStage(runToken, SplitStage.T1, t1Taps)
             val t1StartElapsed = SystemClock.elapsedRealtime()
             for (i in 0 until config.t1TapCount) {
                 if (!currentCoroutineContext().isActive) return null
@@ -1047,7 +1275,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         } else if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             val texts = event.text
             if (!texts.isNullOrEmpty()) {
-                val relMs = (nowElapsed - t1RunStartElapsedMs).coerceAtLeast(0L)
+                val relMs = nowElapsed - t1RunStartElapsedMs
                 for (item in texts) {
                     val raw = item?.toString() ?: continue
                     if (raw.isNotBlank()) {
@@ -1116,67 +1344,148 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         return lastPermissionEventElapsedMs.get() >= t1StartElapsed || snapshot.hasPermissionWindow
     }
 
-    private fun findClaimedHit(
-        snapshot: T1WindowSnapshot,
+    private fun findInMemoryClaimedHit(
         popupKeywords: List<String>,
         t1StartElapsed: Long,
         triggerOnPageChange: Boolean,
+        snapshot: T1WindowSnapshot?,
         initialAnchors: List<String>
     ): T1ClaimHit? {
         if (popupKeywords.isNotEmpty()) {
             val toasts = snapshotRecentToasts(t1StartElapsed)
             val toastHit = NodeInspector.findMatchingClaimedToastSince(toasts, t1StartElapsed, popupKeywords)
             if (toastHit != null) {
-                return T1ClaimHit("TOAST", "toast:\"${toastHit.first}\" in \"${toastHit.second}\"")
+                val baseDetail = "toast:\"${toastHit.first}\" in \"${toastHit.second}\""
+                val metrics = formatAnchorMetrics(snapshot, initialAnchors, triggerOnPageChange)
+                return T1ClaimHit("TOAST", if (metrics != null) "$baseDetail, $metrics" else baseDetail)
+            }
+        }
+        if (triggerOnPageChange) {
+            val classChange = pageClassChangeRef.get()
+            if (classChange != null) {
+                val baseDetail = "${classChange.initialClassName} -> ${classChange.newClassName}"
+                val metrics = formatAnchorMetrics(snapshot, initialAnchors, includeAnchors = true)
+                return T1ClaimHit("PAGE_CLASS", if (metrics != null) "$baseDetail, $metrics" else baseDetail)
+            }
+        }
+        return null
+    }
+
+    private fun findClaimedHit(
+        snapshot: T1WindowSnapshot,
+        popupKeywords: List<String>,
+        t1StartElapsed: Long,
+        triggerOnPageChange: Boolean,
+        initialBoxTexts: List<String>,
+        initialAnchors: List<String>
+    ): T1ClaimHit? {
+        if (popupKeywords.isNotEmpty()) {
+            val toasts = snapshotRecentToasts(t1StartElapsed)
+            val toastHit = NodeInspector.findMatchingClaimedToastSince(toasts, t1StartElapsed, popupKeywords)
+            if (toastHit != null) {
+                val baseDetail = "toast:\"${toastHit.first}\" in \"${toastHit.second}\""
+                val metrics = formatAnchorMetrics(snapshot, initialAnchors, triggerOnPageChange)
+                return T1ClaimHit("TOAST", if (metrics != null) "$baseDetail, $metrics" else baseDetail)
             }
         }
 
         val btnKeyword = snapshot.matchedButtonKeyword
         if (btnKeyword != null) {
             val node = snapshot.matchedButtonNode
-            val detail = node?.formatCompact() ?: btnKeyword
-            return T1ClaimHit("BUTTON", "box:\"$btnKeyword\" $detail")
+            val baseDetail = "box:\"$btnKeyword\" ${node?.formatCompact() ?: btnKeyword}"
+            val metrics = formatAnchorMetrics(snapshot, initialAnchors, triggerOnPageChange)
+            return T1ClaimHit("BUTTON", if (metrics != null) "$baseDetail, $metrics" else baseDetail)
         }
 
         val popupKeyword = snapshot.matchedPopupKeyword
         if (popupKeyword != null) {
             val label = snapshot.matchedPopupLabel ?: popupKeyword
-            return T1ClaimHit("TOAST", "popup:\"$popupKeyword\" in \"$label\"")
+            val baseDetail = "popup:\"$popupKeyword\" in \"$label\""
+            val metrics = formatAnchorMetrics(snapshot, initialAnchors, triggerOnPageChange)
+            return T1ClaimHit("TOAST", if (metrics != null) "$baseDetail, $metrics" else baseDetail)
         }
 
         if (triggerOnPageChange) {
             val classChange = pageClassChangeRef.get()
             if (classChange != null) {
-                return T1ClaimHit(
-                    "PAGE_CLASS",
-                    "${classChange.initialClassName} -> ${classChange.newClassName}"
-                )
+                val baseDetail = "${classChange.initialClassName} -> ${classChange.newClassName}"
+                val metrics = formatAnchorMetrics(snapshot, initialAnchors, includeAnchors = true)
+                return T1ClaimHit("PAGE_CLASS", if (metrics != null) "$baseDetail, $metrics" else baseDetail)
             }
 
+            // Primary page-change trigger: BOX_SWAP (works inside same ReactActivity).
+            val boxEval = NodeInspector.evaluateBoxSwap(initialBoxTexts, snapshot.boxTexts)
+            if (boxEval.isSwap) {
+                val boxSample = formatTextSample(boxEval.newTexts)
+                val boxDetail = "boxRem=${boxEval.remainingCount}/${boxEval.initialBoxCount} boxNew=${boxEval.newTexts.size}: $boxSample"
+                val metrics = formatAnchorMetrics(snapshot, initialAnchors, includeAnchors = true)
+                return T1ClaimHit("BOX_SWAP", if (metrics != null) "$boxDetail, $metrics" else boxDetail)
+            }
+
+            // Full-screen fallback for stacked RN screens or empty initial box (e.g. image banners).
             val swapEval = NodeInspector.evaluatePageSwap(initialAnchors, snapshot.allVisibleTexts)
             if (swapEval.isSwap) {
-                val sample = swapEval.newTexts
-                    .take(PAGE_SWAP_SAMPLE_COUNT)
-                    .joinToString(", ") { text ->
-                        val clipped = if (text.length > PAGE_SWAP_SAMPLE_MAX_CHARS) {
-                            text.take(PAGE_SWAP_SAMPLE_MAX_CHARS - 1).trimEnd() + "…"
-                        } else {
-                            text
-                        }
-                        "\"$clipped\""
-                    }
+                val rule = if (swapEval.triggeredByAbsoluteNew) "new>=4" else "rem<40%"
+                val sample = formatTextSample(swapEval.newTexts)
                 return T1ClaimHit(
                     "PAGE_SWAP",
-                    "rem=${swapEval.remainingCount}/${swapEval.initialAnchorCount}, new=${swapEval.newTexts.size}: $sample"
+                    "rule=$rule anchors=${swapEval.remainingCount}/${swapEval.initialAnchorCount} new=${swapEval.newTexts.size}: $sample"
                 )
             }
         }
         return null
     }
 
-    private fun boxSignature(snapshot: T1WindowSnapshot): String {
-        if (snapshot.boxNodes.isEmpty()) return "(empty)"
-        return snapshot.boxNodes.joinToString("|") { node ->
+    private fun formatAnchorMetrics(
+        snapshot: T1WindowSnapshot?,
+        initialAnchors: List<String>,
+        includeAnchors: Boolean
+    ): String? {
+        if (!includeAnchors) return null
+        val eval = NodeInspector.evaluatePageSwap(
+            initialAnchors = initialAnchors,
+            currentVisibleTexts = snapshot?.allVisibleTexts.orEmpty()
+        )
+        val sample = formatTextSample(eval.newTexts)
+        return if (sample.isNotEmpty()) {
+            "anchors=${eval.remainingCount}/${eval.initialAnchorCount} new=${eval.newTexts.size}: $sample"
+        } else {
+            "anchors=${eval.remainingCount}/${eval.initialAnchorCount} new=${eval.newTexts.size}"
+        }
+    }
+
+    private fun formatExitWithAnchors(
+        trigger: String,
+        detail: String,
+        snapshot: T1WindowSnapshot?,
+        initialAnchors: List<String>,
+        includeAnchors: Boolean
+    ): String {
+        val metrics = formatAnchorMetrics(snapshot, initialAnchors, includeAnchors)
+        return if (metrics != null) "$trigger ($detail, $metrics)" else "$trigger ($detail)"
+    }
+
+    private fun formatTextSample(texts: List<String>): String {
+        if (texts.isEmpty()) return ""
+        return texts
+            .take(PAGE_SWAP_SAMPLE_COUNT)
+            .joinToString(", ") { text ->
+                val clipped = if (text.length > PAGE_SWAP_SAMPLE_MAX_CHARS) {
+                    text.take(PAGE_SWAP_SAMPLE_MAX_CHARS - 1).trimEnd() + "…"
+                } else {
+                    text
+                }
+                "\"$clipped\""
+            }
+    }
+
+    private fun formatSignedMs(ms: Long): String {
+        return if (ms >= 0L) "+${ms}ms" else "${ms}ms"
+    }
+
+    private fun boxSignature(nodes: List<T1BoxNode>): String {
+        if (nodes.isEmpty()) return "(empty)"
+        return nodes.joinToString("|") { node ->
             "${node.text.orEmpty()}~${node.contentDescription.orEmpty()}~${node.isEnabled}~${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom}"
         }
     }
@@ -1244,6 +1553,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         currentT1TapsDispatched = 0
         t1InitialClassName = null
         pageClassChangeRef.set(null)
+        preRunSnapshotRef.set(null)
         activeSplitConfig = null
         splitStage = SplitStage.NONE
         splitT1TapCount = 0

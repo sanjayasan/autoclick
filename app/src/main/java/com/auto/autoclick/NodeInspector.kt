@@ -61,15 +61,24 @@ data class T1WindowSnapshot(
     val hasEnabledKlaimInBox: Boolean = false,
     val hasAnyKlaimInBox: Boolean = false,
     val boxNodes: List<T1BoxNode> = emptyList(),
+    val boxTexts: List<String> = emptyList(),
     val outsideBoxTexts: List<String> = emptyList(),
     val allVisibleTexts: List<String> = emptyList()
+)
+
+data class BoxSwapEvaluation(
+    val isSwap: Boolean,
+    val remainingCount: Int,
+    val initialBoxCount: Int,
+    val newTexts: List<String>
 )
 
 data class PageSwapEvaluation(
     val isSwap: Boolean,
     val remainingCount: Int,
     val initialAnchorCount: Int,
-    val newTexts: List<String>
+    val newTexts: List<String>,
+    val triggeredByAbsoluteNew: Boolean = false
 )
 
 data class CheckoutSnapshot(
@@ -203,11 +212,12 @@ object NodeInspector {
     )
     const val LOADING_KEYWORD = "memuat"
     const val REMINDER_TOAST_KEYWORD = "nantikan"
-    const val PAGE_CHANGE_MAX_ANCHORS = 15
     const val PAGE_CHANGE_MIN_ANCHORS = 3
     const val PAGE_CHANGE_MIN_TEXT_LENGTH = 4
+    const val BOX_SWAP_MIN_TEXT_LENGTH = 3
     const val PAGE_CHANGE_MIN_NEW_TEXTS = 2
-    private const val MAX_PAGE_CHANGE_VISIBLE_TEXTS = 200
+    const val PAGE_CHANGE_ABS_NEW_TEXTS = 4
+    private val PURE_TIMER_OR_NUMBER_REGEX = Regex("^[\\d:.\\s]+$")
     private val IGNORED_WINDOW_CLASS_SUBSTRINGS = listOf("dialog", "toast", "popup", "overlay")
     const val PRICE_TOO_HIGH_CONFIRM_INTERVAL_MS = 150L
     const val PRICE_TOO_HIGH_CONSECUTIVE_REQUIRED = 2
@@ -294,31 +304,99 @@ object NodeInspector {
         return newClassName != initialClassName
     }
 
+    /**
+     * Shared noise filter for BOX_SWAP and PAGE_SWAP: excludes blank strings, `"memuat"`,
+     * anything containing `"Nantikan"` (case-insensitive), and pure timer/number strings
+     * matching `^[\d:.\s]+$`.
+     */
+    internal fun isPageChangeNoiseText(rawOrNormalized: String?): Boolean {
+        val normalized = ClickSchedule.normalizeClaimedText(rawOrNormalized)
+        if (normalized.isEmpty()) return true
+        if (normalized.contains(LOADING_KEYWORD, ignoreCase = true)) return true
+        if (normalized.contains(REMINDER_TOAST_KEYWORD, ignoreCase = true)) return true
+        return PURE_TIMER_OR_NUMBER_REGEX.matches(normalized)
+    }
+
     internal fun normalizePageAnchorText(raw: String?): String? {
         val normalized = ClickSchedule.normalizeClaimedText(raw)
-        return normalized.takeIf { it.length >= PAGE_CHANGE_MIN_TEXT_LENGTH }
+        if (normalized.length < PAGE_CHANGE_MIN_TEXT_LENGTH) return null
+        if (isPageChangeNoiseText(normalized)) return null
+        return normalized
+    }
+
+    internal fun normalizeBoxSwapText(raw: String?): String? {
+        val normalized = ClickSchedule.normalizeClaimedText(raw)
+        if (normalized.length < BOX_SWAP_MIN_TEXT_LENGTH) return null
+        if (isPageChangeNoiseText(normalized)) return null
+        return normalized
     }
 
     internal fun isIgnoredPageSwapText(normalizedText: String): Boolean {
-        return normalizedText.contains(LOADING_KEYWORD, ignoreCase = true) ||
-            normalizedText.contains(REMINDER_TOAST_KEYWORD, ignoreCase = true)
+        return isPageChangeNoiseText(normalizedText)
     }
 
-    internal fun evaluatePageSwap(
-        initialAnchors: Collection<String>,
-        currentVisibleTexts: Collection<String>
-    ): PageSwapEvaluation {
-        val anchorCount = initialAnchors.size
-        if (anchorCount < PAGE_CHANGE_MIN_ANCHORS) {
-            return PageSwapEvaluation(
+    /**
+     * Primary T1 page-change trigger: compares current visible normalized non-noise texts
+     * inside the T1 box (length >= 3) against [initialBoxTexts]. Triggers immediately when
+     * [initialBoxTexts] was non-empty, ZERO strings remain, AND at least 2 brand-new strings appear.
+     */
+    internal fun evaluateBoxSwap(
+        initialBoxTexts: Collection<String>,
+        currentBoxTexts: Collection<String>
+    ): BoxSwapEvaluation {
+        val initialLower = HashSet<String>()
+        for (raw in initialBoxTexts) {
+            val norm = normalizeBoxSwapText(raw) ?: continue
+            initialLower.add(norm.lowercase(Locale.ROOT))
+        }
+        if (initialLower.isEmpty()) {
+            return BoxSwapEvaluation(
                 isSwap = false,
                 remainingCount = 0,
-                initialAnchorCount = anchorCount,
+                initialBoxCount = 0,
                 newTexts = emptyList()
             )
         }
 
-        val initialLower = HashSet<String>(anchorCount * 2)
+        val currentLower = HashSet<String>()
+        val newTexts = mutableListOf<String>()
+        val seenNewLower = HashSet<String>()
+        for (raw in currentBoxTexts) {
+            val norm = normalizeBoxSwapText(raw) ?: continue
+            val lower = norm.lowercase(Locale.ROOT)
+            currentLower.add(lower)
+            if (lower !in initialLower && seenNewLower.add(lower)) {
+                newTexts.add(norm)
+            }
+        }
+
+        var remainingCount = 0
+        for (lower in initialLower) {
+            if (lower in currentLower) {
+                remainingCount++
+            }
+        }
+
+        val isSwap = remainingCount == 0 && newTexts.size >= PAGE_CHANGE_MIN_NEW_TEXTS
+        return BoxSwapEvaluation(
+            isSwap = isSwap,
+            remainingCount = remainingCount,
+            initialBoxCount = initialLower.size,
+            newTexts = newTexts
+        )
+    }
+
+    /**
+     * Full-screen fallback for stacked React Native screens or empty initial boxes (e.g. image
+     * banners). Triggers when EITHER:
+     * - a) `initialAnchors.size >= 3` AND fewer than 40% remain AND >= 2 brand-new non-noise texts (length >= 4) appear, OR
+     * - b) >= 4 brand-new non-noise visible normalized texts (length >= 4, NOT in `initialAnchors`) appear.
+     */
+    internal fun evaluatePageSwap(
+        initialAnchors: Collection<String>,
+        currentVisibleTexts: Collection<String>
+    ): PageSwapEvaluation {
+        val initialLower = HashSet<String>(initialAnchors.size * 2)
         for (anchor in initialAnchors) {
             val norm = normalizePageAnchorText(anchor) ?: continue
             initialLower.add(norm.lowercase(Locale.ROOT))
@@ -331,7 +409,7 @@ object NodeInspector {
             val norm = normalizePageAnchorText(raw) ?: continue
             val lower = norm.lowercase(Locale.ROOT)
             currentLower.add(lower)
-            if (lower !in initialLower && !isIgnoredPageSwapText(norm) && seenNewLower.add(lower)) {
+            if (lower !in initialLower && seenNewLower.add(lower)) {
                 newTexts.add(norm)
             }
         }
@@ -343,16 +421,18 @@ object NodeInspector {
             }
         }
 
-        val fewerThanQuarterRemain = remainingCount * 4 < initialLower.size
-        val isSwap = initialLower.size >= PAGE_CHANGE_MIN_ANCHORS &&
-            fewerThanQuarterRemain &&
+        val fewerThanFortyPercentRemain = remainingCount * 5 < initialLower.size * 2
+        val byRatio = initialLower.size >= PAGE_CHANGE_MIN_ANCHORS &&
+            fewerThanFortyPercentRemain &&
             newTexts.size >= PAGE_CHANGE_MIN_NEW_TEXTS
+        val byAbsoluteNew = newTexts.size >= PAGE_CHANGE_ABS_NEW_TEXTS
 
         return PageSwapEvaluation(
-            isSwap = isSwap,
+            isSwap = byRatio || byAbsoluteNew,
             remainingCount = remainingCount,
             initialAnchorCount = initialLower.size,
-            newTexts = newTexts
+            newTexts = newTexts,
+            triggeredByAbsoluteNew = !byRatio && byAbsoluteNew
         )
     }
 
@@ -660,11 +740,9 @@ object NodeInspector {
                     continue
                 }
 
-                // Refresh each target-app root before traversing so cached trees don't lag.
-                val refreshed = runCatching { root.refresh() }.getOrDefault(false)
-                if (!refreshed) {
-                    continue
-                }
+                // Best-effort refresh so cached trees stay fresh, but never drop a com.shopee.id
+                // root when refresh() returns false (common on React Native / transition frames).
+                runCatching { root.refresh() }
 
                 val rootPkg = root.packageName?.toString()
                 if (isPermissionControllerPackage(rootPkg)) {
@@ -704,6 +782,7 @@ object NodeInspector {
             hasEnabledKlaimInBox = state.hasEnabledKlaimInBox,
             hasAnyKlaimInBox = state.hasAnyKlaimInBox,
             boxNodes = state.boxNodes,
+            boxTexts = state.boxTexts,
             outsideBoxTexts = state.outsideBoxTexts,
             allVisibleTexts = state.allVisibleTexts
         )
@@ -722,6 +801,8 @@ object NodeInspector {
         var hasEnabledKlaimInBox: Boolean = false,
         var hasAnyKlaimInBox: Boolean = false,
         val boxNodes: MutableList<T1BoxNode> = mutableListOf(),
+        val boxTexts: MutableList<String> = mutableListOf(),
+        val boxTextsLower: HashSet<String> = HashSet(),
         val outsideBoxTexts: MutableList<String> = mutableListOf(),
         val outsideBoxTextsLower: HashSet<String> = HashSet(),
         val allVisibleTexts: MutableList<String> = mutableListOf(),
@@ -848,17 +929,18 @@ object NodeInspector {
         intersectsBox: Boolean,
         state: T1ScanState
     ) {
+        if (intersectsBox) {
+            val boxNorm = normalizeBoxSwapText(raw)
+            if (boxNorm != null && state.boxTextsLower.add(boxNorm.lowercase(Locale.ROOT))) {
+                state.boxTexts.add(boxNorm)
+            }
+        }
         val norm = normalizePageAnchorText(raw) ?: return
         val lower = norm.lowercase(Locale.ROOT)
-        if (state.allVisibleTexts.size < MAX_PAGE_CHANGE_VISIBLE_TEXTS &&
-            state.allVisibleTextsLower.add(lower)
-        ) {
+        if (state.allVisibleTextsLower.add(lower)) {
             state.allVisibleTexts.add(norm)
         }
-        if (!intersectsBox &&
-            state.outsideBoxTexts.size < PAGE_CHANGE_MAX_ANCHORS &&
-            state.outsideBoxTextsLower.add(lower)
-        ) {
+        if (!intersectsBox && state.outsideBoxTextsLower.add(lower)) {
             state.outsideBoxTexts.add(norm)
         }
     }

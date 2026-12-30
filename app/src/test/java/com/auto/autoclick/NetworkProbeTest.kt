@@ -375,13 +375,18 @@ class NetworkProbeTest {
         logger.setInitialPageSnapshot(
             anchorCount = 4,
             className = "com.shopee.app.VoucherListActivity",
-            sampleAnchors = listOf("Gratis Ongkir", "Voucher Toko", "Cashback 50%", "S&K Berlaku")
+            sampleAnchors = listOf("Gratis Ongkir", "Voucher Toko", "Cashback 50%", "S&K Berlaku"),
+            preSnapshotBeforeTarget = true,
+            boxTextCount = 5,
+            snapshotRelMs = -248L
         )
         assertEquals(4, logger.getInitialAnchorCount())
         assertEquals("box empty", logger.buildFailSnippet())
 
-        for (i in 1..25) {
-            logger.log(i * 100L, "TAP #$i gap=200ms sawKlaim=true")
+        logger.log(1L, "TAP #1 dispatch (+1ms from target) gap=first ipc=2ms")
+        logger.log(38L, "TAP #1 stroke complete (+38ms from target)")
+        for (i in 2..25) {
+            logger.log(i * 100L, "TAP #$i dispatch (+${i * 100}ms from target) gap=200ms")
         }
         logger.logToast(2_600L, "Voucher Berhasil Diklaim")
         val nodes = listOf(
@@ -403,7 +408,11 @@ class NetworkProbeTest {
         assertTrue(text.contains("T1: (815,755) box=[565,635][1065,875]"))
         assertTrue(text.contains("pauseWhileClaiming=false"))
         assertTrue(text.contains("triggerOnPageChange=true"))
-        assertTrue(text.contains("initPage: anchors=4 class=com.shopee.app.VoucherListActivity"))
+        assertTrue(
+            text.contains(
+                "initPage: preSnap=beforeT0(-248ms) boxTexts=5 anchors=4 class=com.shopee.app.VoucherListActivity"
+            )
+        )
         assertTrue(text.contains("earlier lines omitted"))
         assertTrue(text.contains("NOTIF \"Voucher Berhasil Diklaim\""))
         assertTrue(text.contains("EXIT: T1:FAIL (TIMEOUT 5000ms)"))
@@ -427,9 +436,20 @@ class NetworkProbeTest {
         assertFalse(NodeInspector.isPageClassChange("com.shopee.app.HomeActivity", "com.shopee.app.AlertDialog"))
         assertTrue(NodeInspector.isPageClassChange("com.shopee.app.HomeActivity", "com.shopee.app.VoucherDetailActivity"))
 
+        // Shared noise filter: blank, "memuat", "Nantikan" (case-insensitive), pure timer/number strings.
+        assertTrue(NodeInspector.isPageChangeNoiseText(""))
+        assertTrue(NodeInspector.isPageChangeNoiseText("   "))
+        assertTrue(NodeInspector.isPageChangeNoiseText("Sedang memuat..."))
+        assertTrue(NodeInspector.isPageChangeNoiseText("Nantikan promo jam 12"))
+        assertTrue(NodeInspector.isPageChangeNoiseText("00:05:12"))
+        assertTrue(NodeInspector.isPageChangeNoiseText("12.30 09:00"))
+        assertTrue(NodeInspector.isPageChangeNoiseText("12345"))
+        assertFalse(NodeInspector.isPageChangeNoiseText("Diskon 50%"))
+        assertFalse(NodeInspector.isPageChangeNoiseText("Rp50.000"))
+
         val anchors4 = listOf("Gratis Ongkir", "Diskon 50%", "Minimum Belanja", "Berlaku Hari Ini")
 
-        // Too few initial anchors (< 3) never triggers PAGE_SWAP.
+        // Too few initial anchors (< 3) and fewer than 4 new texts never triggers PAGE_SWAP.
         val tooFew = NodeInspector.evaluatePageSwap(
             initialAnchors = listOf("Gratis Ongkir", "Diskon 50%"),
             currentVisibleTexts = listOf("Voucher ini", "Pulsa")
@@ -443,31 +463,88 @@ class NetworkProbeTest {
         )
         assertFalse(blankFrame.isSwap)
 
-        // Loading spinners, "Nantikan..." reminder toasts, and short strings (< 4 chars) must NOT trigger.
+        // Loading spinners, "Nantikan..." reminder toasts, pure timers, and short strings (< 4 chars) must NOT trigger.
         val loadingAndReminder = NodeInspector.evaluatePageSwap(
             initialAnchors = anchors4,
-            currentVisibleTexts = listOf("Sedang memuat...", "Nantikan promo jam 12", "OK", "Rp")
+            currentVisibleTexts = listOf("Sedang memuat...", "Nantikan promo jam 12", "00:00:05", "OK", "Rp")
         )
         assertFalse(loadingAndReminder.isSwap)
         assertTrue(loadingAndReminder.newTexts.isEmpty())
 
-        // Exactly 25% remaining (1/4) must NOT trigger (requires strictly < 25%).
+        // 25% remaining (1/4) IS strictly < 40%, so with >= 2 new texts it triggers PAGE_SWAP.
         val quarterRemaining = NodeInspector.evaluatePageSwap(
             initialAnchors = anchors4,
             currentVisibleTexts = listOf("gratis\nongkir", "Voucher ini", "Pulsa")
         )
-        assertFalse(quarterRemaining.isSwap)
+        assertTrue(quarterRemaining.isSwap)
+        assertFalse(quarterRemaining.triggeredByAbsoluteNew)
         assertEquals(1, quarterRemaining.remainingCount)
 
-        // Strictly < 25% remaining (1/5 = 20%) and >= 2 valid new texts triggers PAGE_SWAP.
+        // Exactly 40% remaining (2/5) with only 2 new texts must NOT trigger (requires strictly < 40%).
         val anchors5 = anchors4 + "Cashback Koin"
+        val fortyPercentRemaining = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors5,
+            currentVisibleTexts = listOf("gratis ongkir", "diskon 50%", "Voucher ini", "Pulsa")
+        )
+        assertFalse(fortyPercentRemaining.isSwap)
+        assertEquals(2, fortyPercentRemaining.remainingCount)
+
+        // Strictly < 40% remaining (1/5 = 20%) and >= 2 valid new texts triggers PAGE_SWAP.
         val swapped = NodeInspector.evaluatePageSwap(
             initialAnchors = anchors5,
-            currentVisibleTexts = listOf("gratis ongkir", "Voucher ini", "Pulsa", "Sedang memuat", "Nantikan besok")
+            currentVisibleTexts = listOf("gratis ongkir", "Voucher ini", "Pulsa", "Sedang memuat", "Nantikan besok", "00:12")
         )
         assertTrue(swapped.isSwap)
+        assertFalse(swapped.triggeredByAbsoluteNew)
         assertEquals(1, swapped.remainingCount)
         assertEquals(5, swapped.initialAnchorCount)
         assertEquals(listOf("Voucher ini", "Pulsa"), swapped.newTexts)
+
+        // Stacked React Native screen: old anchors stay mounted (100% remain), >= 4 brand-new texts trigger fallback.
+        val stackedThreeNew = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors5,
+            currentVisibleTexts = anchors5 + listOf("Produk A", "Produk B", "Produk C", "00:05:10")
+        )
+        assertFalse(stackedThreeNew.isSwap)
+
+        val stackedFourNew = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors5,
+            currentVisibleTexts = anchors5 + listOf("Produk A", "Produk B", "Produk C", "Produk D")
+        )
+        assertTrue(stackedFourNew.isSwap)
+        assertTrue(stackedFourNew.triggeredByAbsoluteNew)
+        assertEquals(5, stackedFourNew.remainingCount)
+        assertEquals(4, stackedFourNew.newTexts.size)
+
+        // Empty initial anchors (e.g. image banner) still triggers when >= 4 new non-noise texts appear.
+        val emptyInitialFourNew = NodeInspector.evaluatePageSwap(
+            initialAnchors = emptyList(),
+            currentVisibleTexts = listOf("Voucher A", "Voucher B", "Voucher C", "Voucher D", "00:01")
+        )
+        assertTrue(emptyInitialFourNew.isSwap)
+        assertTrue(emptyInitialFourNew.triggeredByAbsoluteNew)
+        assertEquals(0, emptyInitialFourNew.initialAnchorCount)
+
+        // Verify no 15-item cap on initialAnchors.
+        val anchors20 = (1..20).map { "Anchor Item $it" }
+        val eval20 = NodeInspector.evaluatePageSwap(anchors20, anchors20)
+        assertEquals(20, eval20.initialAnchorCount)
+        assertEquals(20, eval20.remainingCount)
+        assertFalse(eval20.isSwap)
+
+        // BOX_SWAP: primary page-change trigger (non-empty initial, 0 remaining, >= 2 new non-noise len >= 3).
+        val initBox = listOf("Klaim", "Diskon 50%", "Min. Blj", "Gratis", "Voucher")
+        assertFalse(NodeInspector.evaluateBoxSwap(emptyList(), listOf("Satu", "Dua", "Tiga")).isSwap)
+        assertFalse(NodeInspector.evaluateBoxSwap(listOf("00:01:02", "memuat"), listOf("Satu", "Dua")).isSwap)
+        assertFalse(NodeInspector.evaluateBoxSwap(initBox, listOf("Klaim", "Baru Satu", "Baru Dua")).isSwap)
+        assertFalse(NodeInspector.evaluateBoxSwap(initBox, listOf("Baru", "OK", "00:05", "Nantikan promo")).isSwap)
+        val boxSwapped = NodeInspector.evaluateBoxSwap(
+            initialBoxTexts = initBox,
+            currentBoxTexts = listOf("Pak", "Gunakan", "S&K", "00:05:00")
+        )
+        assertTrue(boxSwapped.isSwap)
+        assertEquals(0, boxSwapped.remainingCount)
+        assertEquals(5, boxSwapped.initialBoxCount)
+        assertEquals(listOf("Pak", "Gunakan", "S&K"), boxSwapped.newTexts)
     }
 }

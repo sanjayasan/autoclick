@@ -50,21 +50,32 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
             configLines.add("popKw: ${if (popupKeywords.isEmpty()) "(none)" else popupKeywords.joinToString(", ")}")
             if (triggerOnPageChange) {
                 initPageLineIndex = configLines.size
-                configLines.add("initPage: anchors=pending class=(none)")
+                configLines.add("initPage: preSnap=pending boxTexts=0 anchors=0 class=(none)")
             }
         }
     }
 
-    fun setInitialPageSnapshot(anchorCount: Int, className: String?, sampleAnchors: List<String> = emptyList()) {
+    fun setInitialPageSnapshot(
+        anchorCount: Int,
+        className: String?,
+        sampleAnchors: List<String> = emptyList(),
+        preSnapshotBeforeTarget: Boolean = false,
+        boxTextCount: Int = 0,
+        snapshotRelMs: Long? = null,
+        preSnapLabel: String? = null
+    ) {
         synchronized(lock) {
             initialAnchorCount = anchorCount
             val classLabel = className?.takeIf { it.isNotBlank() } ?: "(none)"
+            val relSuffix = snapshotRelMs?.let { "(${formatRelMs(it)})" } ?: ""
+            val snapStatus = preSnapLabel
+                ?: if (preSnapshotBeforeTarget) "beforeT0$relSuffix" else "afterTap1$relSuffix"
             val samplePart = if (sampleAnchors.isEmpty()) {
                 ""
             } else {
                 " sample=" + sampleAnchors.take(MAX_SAMPLE_ANCHORS).joinToString(", ") { "\"$it\"" }
             }
-            val line = "initPage: anchors=$anchorCount class=$classLabel$samplePart"
+            val line = "initPage: preSnap=$snapStatus boxTexts=$boxTextCount anchors=$anchorCount class=$classLabel$samplePart"
             if (initPageLineIndex in configLines.indices) {
                 configLines[initPageLineIndex] = line
             } else {
@@ -77,7 +88,7 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
 
     fun log(relMs: Long, message: String) {
         synchronized(lock) {
-            appendEventLineLocked("+${relMs}ms $message")
+            appendEventLineLocked("${formatRelMs(relMs)} $message")
         }
     }
 
@@ -85,7 +96,7 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
         val clean = ClickSchedule.normalizeClaimedText(text)
         if (clean.isEmpty()) return
         synchronized(lock) {
-            appendEventLineLocked("+${relMs}ms NOTIF \"$clean\"")
+            appendEventLineLocked("${formatRelMs(relMs)} NOTIF \"$clean\"")
         }
     }
 
@@ -109,14 +120,14 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
                 if (nodes.size > MAX_BOX_NODES_PER_LINE) " (+${nodes.size - MAX_BOX_NODES_PER_LINE} more)" else ""
         }
         synchronized(lock) {
-            appendEventLineLocked("+${relMs}ms box[$tag]: $summary")
+            appendEventLineLocked("${formatRelMs(relMs)} box[$tag]: $summary")
         }
     }
 
     fun finish(relMs: Long, exitReason: String) {
         synchronized(lock) {
             lastExitSummary = exitReason
-            appendEventLineLocked("+${relMs}ms EXIT: $exitReason")
+            appendEventLineLocked("${formatRelMs(relMs)} EXIT: $exitReason")
             finishedText = formatLocked()
         }
     }
@@ -196,6 +207,10 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
                 appendLine(line)
             }
         }.trimEnd('\n')
+    }
+
+    private fun formatRelMs(relMs: Long): String {
+        return if (relMs >= 0L) "+${relMs}ms" else "${relMs}ms"
     }
 
     companion object {
