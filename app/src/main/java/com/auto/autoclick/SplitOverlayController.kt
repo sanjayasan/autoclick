@@ -698,17 +698,18 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
     override fun onRunCompleted(outcome: RunOutcome) {
         activeSplitConfig = null
-        when (outcome as SplitOutcome) {
+        val splitOutcome = outcome as SplitOutcome
+        when (splitOutcome) {
             is SplitOutcome.Completed -> {
                 splitStage = SplitStage.DONE
-                lastStatusMessage = getString(R.string.overlay_status_split_done, outcome.totalTaps)
+                lastStatusMessage = getString(R.string.overlay_status_split_done, splitOutcome.totalTaps)
                 lastStatusIsError = false
             }
 
             is SplitOutcome.T1Failed -> {
                 splitStage = SplitStage.T1_FAIL
-                splitT1TapCount = outcome.t1Taps
-                lastStatusMessage = getString(R.string.overlay_status_split_t1_fail, outcome.t1Taps)
+                splitT1TapCount = splitOutcome.t1Taps
+                lastStatusMessage = getString(R.string.overlay_status_split_t1_fail, splitOutcome.t1Taps)
                 lastStatusIsError = true
             }
 
@@ -716,17 +717,17 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 splitStage = SplitStage.ABORTED
                 lastStatusMessage = getString(
                     R.string.overlay_status_split_abort_price,
-                    NodeInspector.formatRupiah(outcome.priceRp)
+                    NodeInspector.formatRupiah(splitOutcome.priceRp)
                 )
                 lastStatusIsError = true
             }
 
             is SplitOutcome.TimedOut -> {
                 splitStage = SplitStage.TIMED_OUT
-                lastStatusMessage = if (outcome.waitingForPrice) {
+                lastStatusMessage = if (splitOutcome.waitingForPrice) {
                     getString(R.string.overlay_status_split_timeout_price)
                 } else {
-                    getString(R.string.overlay_status_split_timeout, outcome.watchText)
+                    getString(R.string.overlay_status_split_timeout, splitOutcome.watchText)
                 }
                 lastStatusIsError = true
             }
