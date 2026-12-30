@@ -90,6 +90,7 @@
     <string name="overlay_split_t1_interval_label">T1 int (ms)</string>
     <string name="overlay_split_t1_max_label">T1 max (ms)</string>
     <string name="overlay_split_t1_t2_on_timeout">T2 on timeout</string>
+    <string name="overlay_split_t1_pause_while_claiming">Pause while claiming</string>
     <string name="overlay_split_t1_keywords_label">Button keywords (exact, T1 box)</string>
     <string name="overlay_split_t1_keywords_default">Pakai,Pakai Nanti,Diklaim,Sudah Diklaim,Terklaim</string>
     <string name="overlay_split_t1_popup_keywords_label">Popup/toast keywords (contains, optional)</string>
@@ -137,6 +138,7 @@
     <string name="overlay_status_split_t1">T1 &#183; Claiming (%1$d taps)</string>
     <string name="overlay_status_split_t1_fixed">T1 &#183; Firing Claim (%1$d/%2$d)</string>
     <string name="overlay_status_split_t1_fail">T1 failed &#183; Not claimed (%1$d taps)</string>
+    <string name="overlay_status_split_t1_fail_detail">T1:FAIL (%1$s)</string>
     <string name="overlay_status_split_t1_perm">T1 aborted &#183; Permission dialog (%1$d taps)</string>
     <string name="overlay_status_split_handoff">Handoff &#183; Waiting %1$d ms</string>
     <string name="overlay_status_split_t2">T2 &#183; Firing Enter</string>
@@ -199,4 +201,8 @@
     <string name="overlay_probe_failed">Probe failed: %1$s</string>
     <string name="overlay_probe_apply_invalid_time">Enter a valid start time before applying lead.</string>
     <string name="overlay_probe_applied">Applied -%1$d ms (%2$s &#8594; %3$s)</string>
+    <string name="overlay_t1_log_title">T1 Debug Log</string>
+    <string name="overlay_t1_log_copy">Copy T1 Log</string>
+    <string name="overlay_t1_log_placeholder">No T1 run logged yet.</string>
+    <string name="overlay_t1_log_summary">%1$d lines &#183; %2$s</string>
 </resources>

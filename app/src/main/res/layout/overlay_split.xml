@@ -436,6 +436,21 @@
                                     app:useMaterialThemeColors="true" />
                             </LinearLayout>
 
+                            <com.google.android.material.checkbox.MaterialCheckBox
+                                android:id="@+id/splitT1PauseWhileClaimingCheckbox"
+                                android:layout_width="match_parent"
+                                android:layout_height="26dp"
+                                android:layout_marginTop="2dp"
+                                android:checked="true"
+                                android:minWidth="0dp"
+                                android:minHeight="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:text="@string/overlay_split_t1_pause_while_claiming"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textSize="9.5sp"
+                                app:useMaterialThemeColors="true" />
+
                             <com.google.android.material.textview.MaterialTextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"

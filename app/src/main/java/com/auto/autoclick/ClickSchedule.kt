@@ -46,6 +46,7 @@ data class SplitConfig(
     val t1ClaimedKeywords: String = DEFAULT_T1_CLAIMED_KEYWORDS,
     val t1PopupKeywords: String = DEFAULT_T1_POPUP_KEYWORDS,
     val t1T2OnTimeout: Boolean = DEFAULT_T1_T2_ON_TIMEOUT,
+    val t1PauseWhileClaiming: Boolean = DEFAULT_T1_PAUSE_WHILE_CLAIMING,
     val handoffDelayMs: Long = DEFAULT_HANDOFF_DELAY_MS,
     val t2ToT3Mode: T2ToT3Mode = T2ToT3Mode.WAIT_TEXT,
     val waitText: String = DEFAULT_WAIT_TEXT,
@@ -69,8 +70,9 @@ data class SplitConfig(
         const val DEFAULT_T1_CLAIMED_KEYWORDS = "Pakai,Pakai Nanti,Diklaim,Sudah Diklaim,Terklaim"
         const val DEFAULT_T1_POPUP_KEYWORDS = "Berhasil Diklaim,Sudah Diklaim,Terklaim"
         const val DEFAULT_T1_T2_ON_TIMEOUT = false
-        const val T1_CLAIM_BOX_HALF_WIDTH_PX = 180
-        const val T1_CLAIM_BOX_HALF_HEIGHT_PX = 100
+        const val DEFAULT_T1_PAUSE_WHILE_CLAIMING = true
+        const val T1_CLAIM_BOX_HALF_WIDTH_PX = 250
+        const val T1_CLAIM_BOX_HALF_HEIGHT_PX = 120
         const val MIN_HANDOFF_DELAY_MS = 0L
         const val MAX_HANDOFF_DELAY_MS = 30_000L
         const val DEFAULT_HANDOFF_DELAY_MS = 350L

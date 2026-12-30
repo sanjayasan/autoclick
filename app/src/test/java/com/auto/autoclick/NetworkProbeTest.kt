@@ -292,27 +292,46 @@ class NetworkProbeTest {
     @Test
     fun claimedTwoScopeDetection_matchesButtonExactAndPopupContains() {
         val box = NodeInspector.createCenteredBox(centerX = 900, centerY = 1200)
-        assertEquals(ScreenBounds(720, 1100, 1080, 1300), box)
+        assertEquals(ScreenBounds(650, 1080, 1150, 1320), box)
 
         val insideButton = ScreenBounds(830, 1160, 970, 1240)
         val intersectingEdgeButton = ScreenBounds(1070, 1160, 1200, 1240)
+        val touchingOnlyEdge = ScreenBounds(1150, 1160, 1250, 1240)
         val adjacentVoucherBelow = ScreenBounds(830, 1380, 970, 1460)
         val wideParentContainer = ScreenBounds(0, 1000, 1080, 1500)
 
         assertTrue(NodeInspector.boundsIntersects(insideButton, box))
         assertTrue(NodeInspector.boundsIntersects(intersectingEdgeButton, box))
+        assertFalse(NodeInspector.boundsIntersects(touchingOnlyEdge, box))
         assertTrue(NodeInspector.boundsIntersects(wideParentContainer, box))
         assertFalse(NodeInspector.boundsIntersects(adjacentVoucherBelow, box))
+
+        // Verified on-device node: "Pakai Nanti" [722,732][908,781] (186x49), isClickable=false.
+        // Even if T1 was placed near left edge (560,755), ±250x±120 box [310,635][810,875] intersects it
+        // even though the node center (815,756) is outside the box.
+        val t1EdgeBox = NodeInspector.createCenteredBox(centerX = 560, centerY = 755)
+        val verifiedPakaiNanti = ScreenBounds(722, 732, 908, 781)
+        assertTrue(NodeInspector.boundsIntersects(verifiedPakaiNanti, t1EdgeBox))
+        assertFalse(NodeInspector.isNodeCenterInBox(verifiedPakaiNanti, t1EdgeBox))
 
         val buttonKeywords = ClickSchedule.parseClaimedKeywords(SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS)
         assertTrue(NodeInspector.matchesClaimedButtonKeyword("Pakai", null, isVisibleToUser = true, keywords = buttonKeywords))
         assertTrue(NodeInspector.matchesClaimedButtonKeyword("Pakai\nNanti", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertTrue(NodeInspector.matchesClaimedButtonKeyword("Pakai Nanti", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertEquals("Pakai Nanti", NodeInspector.findMatchingClaimedButtonKeyword("Pakai Nanti", null, isVisibleToUser = true, keywords = buttonKeywords))
         assertTrue(NodeInspector.matchesClaimedButtonKeyword(null, "  sudah   diklaim ", isVisibleToUser = true, keywords = buttonKeywords))
         assertTrue(NodeInspector.matchesClaimedButtonKeyword("TERKLAIM", null, isVisibleToUser = true, keywords = buttonKeywords))
         assertFalse(NodeInspector.matchesClaimedButtonKeyword("Pakai Voucher Gratis Ongkir", null, isVisibleToUser = true, keywords = buttonKeywords))
         assertFalse(NodeInspector.matchesClaimedButtonKeyword("Klaim", null, isVisibleToUser = true, keywords = buttonKeywords))
         assertFalse(NodeInspector.matchesClaimedButtonKeyword("Pakai", null, isVisibleToUser = false, keywords = buttonKeywords))
         assertFalse(NodeInspector.matchesClaimedButtonKeyword("Pakai", null, isVisibleToUser = true, keywords = emptyList()))
+
+        assertTrue(NodeInspector.matchesKlaimButtonKeyword("Klaim", null, isVisibleToUser = true))
+        assertTrue(NodeInspector.matchesKlaimButtonKeyword("  klaim\n", null, isVisibleToUser = true))
+        assertTrue(NodeInspector.matchesKlaimButtonKeyword(null, "KLAIM", isVisibleToUser = true))
+        assertFalse(NodeInspector.matchesKlaimButtonKeyword("Klaim Voucher", null, isVisibleToUser = true))
+        assertFalse(NodeInspector.matchesKlaimButtonKeyword("Klaim", null, isVisibleToUser = false))
+        assertFalse(NodeInspector.matchesKlaimButtonKeyword("Pakai Nanti", null, isVisibleToUser = true))
 
         val popupKeywords = ClickSchedule.parseClaimedKeywords(SplitConfig.DEFAULT_T1_POPUP_KEYWORDS)
         assertTrue(NodeInspector.matchesClaimedPopupKeyword("Voucher Berhasil\nDiklaim!", null, isVisibleToUser = true, keywords = popupKeywords))
@@ -328,10 +347,59 @@ class NetworkProbeTest {
         assertFalse(NodeInspector.matchesClaimedToastSince(toasts, minElapsedMs = 1_000L, keywords = popupKeywords))
         val freshToasts = toasts + ("Voucher Berhasil Diklaim" to 1_200L)
         assertTrue(NodeInspector.matchesClaimedToastSince(freshToasts, minElapsedMs = 1_000L, keywords = popupKeywords))
+        assertEquals(
+            "Berhasil Diklaim" to "Voucher Berhasil Diklaim",
+            NodeInspector.findMatchingClaimedToastSince(freshToasts, minElapsedMs = 1_000L, keywords = popupKeywords)
+        )
 
         assertTrue(NodeInspector.isPermissionControllerPackage("com.google.android.permissioncontroller"))
         assertTrue(NodeInspector.isPermissionControllerPackage("com.android.permissioncontroller"))
         assertFalse(NodeInspector.isPermissionControllerPackage("com.shopee.id"))
         assertFalse(NodeInspector.isPermissionControllerPackage(null))
+    }
+
+    @Test
+    fun t1RunLogger_capsLinesAndBuildsFailSnippets() {
+        val logger = T1RunLogger(maxLines = 15)
+        logger.start(
+            t1X = 815,
+            t1Y = 755,
+            box = ScreenBounds(565, 635, 1065, 875),
+            intervalMs = 200L,
+            maxMs = 5_000L,
+            pauseWhileClaiming = true,
+            buttonKeywords = listOf("Pakai", "Pakai Nanti"),
+            popupKeywords = listOf("Berhasil Diklaim")
+        )
+        assertEquals("box empty", logger.buildFailSnippet())
+
+        for (i in 1..25) {
+            logger.log(i * 100L, "TAP #$i gap=200ms sawKlaim=true")
+        }
+        logger.logToast(2_600L, "Voucher Berhasil Diklaim")
+        val nodes = listOf(
+            T1BoxNode(
+                text = "Pakai Nanti",
+                contentDescription = null,
+                isEnabled = true,
+                isClickable = false,
+                bounds = ScreenBounds(722, 732, 908, 781)
+            )
+        )
+        logger.recordBoxLabels(nodes)
+        logger.logBox(2_650L, "final", nodes)
+        logger.finish(2_650L, "TIMEOUT (5000ms)")
+
+        val text = logger.getLogText()!!
+        val lines = text.lines()
+        assertTrue("Expected <= 15 lines, got ${lines.size}", lines.size <= 15)
+        assertTrue(text.contains("T1: (815,755) box=[565,635][1065,875]"))
+        assertTrue(text.contains("pauseWhileClaiming=true"))
+        assertTrue(text.contains("earlier lines omitted"))
+        assertTrue(text.contains("NOTIF \"Voucher Berhasil Diklaim\""))
+        assertTrue(text.contains("EXIT: TIMEOUT (5000ms)"))
+        assertEquals("saw: \"Pakai Nanti\"", logger.buildFailSnippet())
+        assertEquals(lines.size, logger.getLineCount())
+        assertEquals("TIMEOUT (5000ms)", logger.getExitSummary())
     }
 }

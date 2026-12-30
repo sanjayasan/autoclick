@@ -97,6 +97,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private var restoreExpandedAfterPlacement = false
     private var pendingFocusClear: Runnable? = null
     private var copyFeedbackReset: Runnable? = null
+    private var copyT1LogFeedbackReset: Runnable? = null
 
     private var lastInspectorReadout: String? = null
     private var lastProbeResult: NetworkProbeResult? = null
@@ -164,6 +165,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private var leadChip525: MaterialButton? = null
     private var leadChip550: MaterialButton? = null
     private var probeApplyStatusText: MaterialTextView? = null
+    private var t1LogSection: View? = null
+    private var copyT1LogButton: MaterialButton? = null
+    private var t1LogSummaryText: MaterialTextView? = null
 
     private var runStatusText: MaterialTextView? = null
     private var startStopButton: MaterialButton? = null
@@ -316,6 +320,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         pendingFocusClear = null
         copyFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
         copyFeedbackReset = null
+        copyT1LogFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
+        copyT1LogFeedbackReset = null
 
         if (::markers.isInitialized) {
             markers.removeAll()
@@ -395,6 +401,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     protected open fun onMarkerEditingStarted(slot: TargetSlot) {}
     protected open fun onMarkerLocked(slot: TargetSlot, restorePanel: Boolean) {}
     protected open fun onMarkerUpdated(slot: TargetSlot) {}
+    protected open fun hasT1LogTool(): Boolean = false
+    protected open fun getT1LogText(): String? = null
+    protected open fun getT1LogSummary(): String? = null
     open fun onAccessibilityEvent(event: AccessibilityEvent) {}
 
     // ---- Helpers available to subclasses ----
@@ -747,6 +756,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         leadChip525 = root.findViewById(R.id.leadChip525)
         leadChip550 = root.findViewById(R.id.leadChip550)
         probeApplyStatusText = root.findViewById(R.id.probeApplyStatusText)
+        t1LogSection = root.findViewById(R.id.t1LogSection)
+        copyT1LogButton = root.findViewById(R.id.copyT1LogButton)
+        t1LogSummaryText = root.findViewById(R.id.t1LogSummaryText)
 
         runStatusText = root.findViewById(R.id.runStatusText)
         startStopButton = root.findViewById(R.id.startStopButton)
@@ -794,6 +806,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         leadChip525 = null
         leadChip550 = null
         probeApplyStatusText = null
+        t1LogSection = null
+        copyT1LogButton = null
+        t1LogSummaryText = null
 
         runStatusText = null
         startStopButton = null
@@ -961,6 +976,11 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         leadChip550?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
             applyLeadTimeMs(550L)
+        }
+
+        copyT1LogButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            copyT1Log()
         }
 
         startStopButton?.setOnClickListener {
@@ -1544,6 +1564,12 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         )
     }
 
+    protected fun refreshToolsUi() {
+        if (overlayView != null) {
+            updateToolsUi()
+        }
+    }
+
     private fun updateToolsUi() {
         val isIdle = runPhase == RunPhase.IDLE
         inspectTargetButton?.isEnabled = isIdle
@@ -1559,6 +1585,19 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         leadChip500?.isEnabled = isIdle
         leadChip525?.isEnabled = isIdle
         leadChip550?.isEnabled = isIdle
+
+        val showT1Log = hasT1LogTool()
+        t1LogSection?.visibility = if (showT1Log) View.VISIBLE else View.GONE
+        if (showT1Log) {
+            val logText = getT1LogText()
+            copyT1LogButton?.isEnabled = !logText.isNullOrEmpty()
+            val summary = getT1LogSummary()
+            t1LogSummaryText?.text = if (!summary.isNullOrEmpty()) {
+                summary
+            } else {
+                getString(R.string.overlay_t1_log_placeholder)
+            }
+        }
     }
 
     private fun inspectTargetNode() {
@@ -1623,6 +1662,24 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             copyInspectorButton?.setText(R.string.overlay_inspector_copy)
         }
         copyFeedbackReset = reset
+        host.mainHandler.postDelayed(reset, COPY_FEEDBACK_DURATION_MS)
+    }
+
+    private fun copyT1Log() {
+        val text = getT1LogText() ?: return
+        val clipboard = host.serviceContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("T1 Debug Log", text))
+
+        copyT1LogFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
+        copyT1LogButton?.setText(R.string.overlay_inspector_copied)
+        Toast.makeText(host.serviceContext, R.string.overlay_inspector_copied, Toast.LENGTH_SHORT).show()
+
+        val reset = Runnable {
+            copyT1LogFeedbackReset = null
+            copyT1LogButton?.setText(R.string.overlay_t1_log_copy)
+        }
+        copyT1LogFeedbackReset = reset
         host.mainHandler.postDelayed(reset, COPY_FEEDBACK_DURATION_MS)
     }
 
