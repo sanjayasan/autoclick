@@ -182,25 +182,26 @@ class ClickScheduleTest {
         val defaults = SplitConfig()
         assertEquals(T1Mode.UNTIL_CLAIMED, defaults.t1Mode)
         assertEquals(5, defaults.t1TapCount)
-        assertEquals(150L, defaults.t1IntervalMs)
-        assertEquals(80L, SplitConfig.MIN_T1_INTERVAL_MS)
+        assertEquals(180L, defaults.t1IntervalMs)
+        assertEquals(100L, SplitConfig.MIN_T1_INTERVAL_MS)
         assertEquals(5_000L, defaults.t1MaxMs)
-        assertEquals("Pakai,Diklaim,Terklaim", defaults.t1ClaimedKeywords)
+        assertEquals("Pakai,Pakai Nanti,Diklaim,Sudah Diklaim,Terklaim", defaults.t1ClaimedKeywords)
+        assertEquals("Berhasil Diklaim,Sudah Diklaim,Terklaim", defaults.t1PopupKeywords)
         assertFalse(defaults.t1T2OnTimeout)
         assertEquals(50L, defaults.postDetectDelayMs)
         assertTrue(defaults.waitPrice)
         assertNull(defaults.maxPriceRp)
         assertNull(
             ClickSchedule.parseBoundedLong(
-                "79",
+                "99",
                 SplitConfig.MIN_T1_INTERVAL_MS,
                 SplitConfig.MAX_T1_INTERVAL_MS
             )
         )
         assertEquals(
-            80L,
+            100L,
             ClickSchedule.parseBoundedLong(
-                "80",
+                "100",
                 SplitConfig.MIN_T1_INTERVAL_MS,
                 SplitConfig.MAX_T1_INTERVAL_MS
             )
@@ -225,9 +226,10 @@ class ClickScheduleTest {
     @Test
     fun parseClaimedKeywords_trimsFiltersAndDeduplicatesCaseInsensitively() {
         assertEquals(
-            listOf("Pakai", "Diklaim", "Terklaim"),
-            ClickSchedule.parseClaimedKeywords("Pakai, Diklaim , Terklaim, pakai, , ")
+            listOf("Pakai", "Pakai Nanti", "Diklaim", "Sudah Diklaim", "Terklaim"),
+            ClickSchedule.parseClaimedKeywords("Pakai, Pakai\n Nanti , Diklaim , Sudah  Diklaim, Terklaim, pakai, , ")
         )
+        assertEquals("Pakai Nanti", ClickSchedule.normalizeClaimedText("  Pakai\n  Nanti\t "))
         assertEquals(emptyList<String>(), ClickSchedule.parseClaimedKeywords("  , , "))
     }
 }

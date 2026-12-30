@@ -290,28 +290,48 @@ class NetworkProbeTest {
     }
 
     @Test
-    fun claimedKeywordBox_matchesStrictlyInsideT1BoundingBox() {
+    fun claimedTwoScopeDetection_matchesButtonExactAndPopupContains() {
         val box = NodeInspector.createCenteredBox(centerX = 900, centerY = 1200)
-        assertEquals(ScreenBounds(750, 1100, 1050, 1300), box)
+        assertEquals(ScreenBounds(720, 1100, 1080, 1300), box)
 
         val insideButton = ScreenBounds(830, 1160, 970, 1240)
-        val overlappingEdgeButton = ScreenBounds(1040, 1160, 1200, 1240) // center x=1120 > 1050
+        val intersectingEdgeButton = ScreenBounds(1070, 1160, 1200, 1240)
         val adjacentVoucherBelow = ScreenBounds(830, 1380, 970, 1460)
         val wideParentContainer = ScreenBounds(0, 1000, 1080, 1500)
 
-        assertTrue(NodeInspector.isNodeCenterInBox(insideButton, box))
-        assertFalse(NodeInspector.isNodeCenterInBox(overlappingEdgeButton, box))
-        assertFalse(NodeInspector.isNodeCenterInBox(adjacentVoucherBelow, box))
+        assertTrue(NodeInspector.boundsIntersects(insideButton, box))
+        assertTrue(NodeInspector.boundsIntersects(intersectingEdgeButton, box))
         assertTrue(NodeInspector.boundsIntersects(wideParentContainer, box))
-        assertTrue(NodeInspector.boundsIntersects(overlappingEdgeButton, box))
         assertFalse(NodeInspector.boundsIntersects(adjacentVoucherBelow, box))
 
-        val keywords = ClickSchedule.parseClaimedKeywords(SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS)
-        assertTrue(NodeInspector.matchesClaimedKeyword("Pakai", null, isVisibleToUser = true, keywords = keywords))
-        assertTrue(NodeInspector.matchesClaimedKeyword(null, "Sudah Diklaim", isVisibleToUser = true, keywords = keywords))
-        assertTrue(NodeInspector.matchesClaimedKeyword("TERKLAIM", null, isVisibleToUser = true, keywords = keywords))
-        assertFalse(NodeInspector.matchesClaimedKeyword("Klaim", null, isVisibleToUser = true, keywords = keywords))
-        assertFalse(NodeInspector.matchesClaimedKeyword("Pakai", null, isVisibleToUser = false, keywords = keywords))
-        assertFalse(NodeInspector.matchesClaimedKeyword("Pakai", null, isVisibleToUser = true, keywords = emptyList()))
+        val buttonKeywords = ClickSchedule.parseClaimedKeywords(SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS)
+        assertTrue(NodeInspector.matchesClaimedButtonKeyword("Pakai", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertTrue(NodeInspector.matchesClaimedButtonKeyword("Pakai\nNanti", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertTrue(NodeInspector.matchesClaimedButtonKeyword(null, "  sudah   diklaim ", isVisibleToUser = true, keywords = buttonKeywords))
+        assertTrue(NodeInspector.matchesClaimedButtonKeyword("TERKLAIM", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertFalse(NodeInspector.matchesClaimedButtonKeyword("Pakai Voucher Gratis Ongkir", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertFalse(NodeInspector.matchesClaimedButtonKeyword("Klaim", null, isVisibleToUser = true, keywords = buttonKeywords))
+        assertFalse(NodeInspector.matchesClaimedButtonKeyword("Pakai", null, isVisibleToUser = false, keywords = buttonKeywords))
+        assertFalse(NodeInspector.matchesClaimedButtonKeyword("Pakai", null, isVisibleToUser = true, keywords = emptyList()))
+
+        val popupKeywords = ClickSchedule.parseClaimedKeywords(SplitConfig.DEFAULT_T1_POPUP_KEYWORDS)
+        assertTrue(NodeInspector.matchesClaimedPopupKeyword("Voucher Berhasil\nDiklaim!", null, isVisibleToUser = true, keywords = popupKeywords))
+        assertTrue(NodeInspector.matchesClaimedPopupKeyword(null, "sudah diklaim", isVisibleToUser = true, keywords = popupKeywords))
+        assertFalse(NodeInspector.matchesClaimedPopupKeyword("Pakai Voucher", null, isVisibleToUser = true, keywords = popupKeywords))
+        assertFalse(NodeInspector.matchesClaimedPopupKeyword("Berhasil Diklaim", null, isVisibleToUser = false, keywords = popupKeywords))
+        assertFalse(NodeInspector.matchesClaimedPopupKeyword("Berhasil Diklaim", null, isVisibleToUser = true, keywords = emptyList()))
+
+        val toasts = listOf(
+            "Berhasil Diklaim" to 999L,
+            "Klaim gagal" to 1_050L
+        )
+        assertFalse(NodeInspector.matchesClaimedToastSince(toasts, minElapsedMs = 1_000L, keywords = popupKeywords))
+        val freshToasts = toasts + ("Voucher Berhasil Diklaim" to 1_200L)
+        assertTrue(NodeInspector.matchesClaimedToastSince(freshToasts, minElapsedMs = 1_000L, keywords = popupKeywords))
+
+        assertTrue(NodeInspector.isPermissionControllerPackage("com.google.android.permissioncontroller"))
+        assertTrue(NodeInspector.isPermissionControllerPackage("com.android.permissioncontroller"))
+        assertFalse(NodeInspector.isPermissionControllerPackage("com.shopee.id"))
+        assertFalse(NodeInspector.isPermissionControllerPackage(null))
     }
 }

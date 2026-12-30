@@ -324,7 +324,7 @@
                                     android:paddingEnd="4dp"
                                     android:selectAllOnFocus="true"
                                     android:singleLine="true"
-                                    android:text="150"
+                                    android:text="180"
                                     android:textColor="?attr/colorOnSurface"
                                     android:textSize="11sp" />
                             </LinearLayout>
@@ -461,6 +461,35 @@
                                 android:selectAllOnFocus="true"
                                 android:singleLine="true"
                                 android:text="@string/overlay_split_t1_keywords_default"
+                                android:textColor="?attr/colorOnSurface"
+                                android:textColorHint="?attr/colorOnSurfaceVariant"
+                                android:textSize="10.5sp" />
+
+                            <com.google.android.material.textview.MaterialTextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="3dp"
+                                android:maxLines="1"
+                                android:text="@string/overlay_split_t1_popup_keywords_label"
+                                android:textColor="?attr/colorOnSurfaceVariant"
+                                android:textSize="9sp" />
+
+                            <EditText
+                                android:id="@+id/splitT1PopupKeywordsInput"
+                                android:layout_width="match_parent"
+                                android:layout_height="28dp"
+                                android:layout_marginTop="1dp"
+                                android:background="@drawable/bg_input_field"
+                                android:hint="@string/overlay_split_t1_popup_keywords_default"
+                                android:imeOptions="actionDone"
+                                android:importantForAutofill="no"
+                                android:inputType="text"
+                                android:maxLines="1"
+                                android:paddingStart="6dp"
+                                android:paddingEnd="6dp"
+                                android:selectAllOnFocus="true"
+                                android:singleLine="true"
+                                android:text="@string/overlay_split_t1_popup_keywords_default"
                                 android:textColor="?attr/colorOnSurface"
                                 android:textColorHint="?attr/colorOnSurfaceVariant"
                                 android:textSize="10.5sp" />

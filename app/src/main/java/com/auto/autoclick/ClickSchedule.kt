@@ -28,6 +28,7 @@ enum class SplitStage {
     ARMED,
     T1,
     T1_FAIL,
+    T1_PERM,
     HANDOFF,
     T2,
     WAITING_T3,
@@ -43,6 +44,7 @@ data class SplitConfig(
     val t1IntervalMs: Long = DEFAULT_T1_INTERVAL_MS,
     val t1MaxMs: Long = DEFAULT_T1_MAX_MS,
     val t1ClaimedKeywords: String = DEFAULT_T1_CLAIMED_KEYWORDS,
+    val t1PopupKeywords: String = DEFAULT_T1_POPUP_KEYWORDS,
     val t1T2OnTimeout: Boolean = DEFAULT_T1_T2_ON_TIMEOUT,
     val handoffDelayMs: Long = DEFAULT_HANDOFF_DELAY_MS,
     val t2ToT3Mode: T2ToT3Mode = T2ToT3Mode.WAIT_TEXT,
@@ -58,15 +60,16 @@ data class SplitConfig(
         const val MIN_T1_TAP_COUNT = 1
         const val MAX_T1_TAP_COUNT = 15
         const val DEFAULT_T1_TAP_COUNT = 5
-        const val MIN_T1_INTERVAL_MS = 80L
+        const val MIN_T1_INTERVAL_MS = 100L
         const val MAX_T1_INTERVAL_MS = 5_000L
-        const val DEFAULT_T1_INTERVAL_MS = 150L
+        const val DEFAULT_T1_INTERVAL_MS = 180L
         const val MIN_T1_MAX_MS = 200L
         const val MAX_T1_MAX_MS = 60_000L
         const val DEFAULT_T1_MAX_MS = 5_000L
-        const val DEFAULT_T1_CLAIMED_KEYWORDS = "Pakai,Diklaim,Terklaim"
+        const val DEFAULT_T1_CLAIMED_KEYWORDS = "Pakai,Pakai Nanti,Diklaim,Sudah Diklaim,Terklaim"
+        const val DEFAULT_T1_POPUP_KEYWORDS = "Berhasil Diklaim,Sudah Diklaim,Terklaim"
         const val DEFAULT_T1_T2_ON_TIMEOUT = false
-        const val T1_CLAIM_BOX_HALF_WIDTH_PX = 150
+        const val T1_CLAIM_BOX_HALF_WIDTH_PX = 180
         const val T1_CLAIM_BOX_HALF_HEIGHT_PX = 100
         const val MIN_HANDOFF_DELAY_MS = 0L
         const val MAX_HANDOFF_DELAY_MS = 30_000L
@@ -123,6 +126,8 @@ object ClickSchedule {
 
     private val TARGET_TIME_REGEX =
         Regex("^(\\d{1,2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d{1,3}))?)?$")
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun formatClockTime(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
         return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(CLOCK_FORMATTER)
@@ -282,18 +287,26 @@ object ClickSchedule {
     }
 
     /**
-     * Parses a comma-separated list of claimed voucher keywords (trimmed, non-empty,
-     * deduplicated case-insensitively while preserving order).
+     * Collapses consecutive whitespace (including newlines/tabs) into single spaces and trims.
+     */
+    fun normalizeClaimedText(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        return raw.replace(WHITESPACE_REGEX, " ").trim()
+    }
+
+    /**
+     * Parses a comma-separated list of claimed voucher keywords (whitespace-normalized,
+     * non-empty, deduplicated case-insensitively while preserving order).
      */
     fun parseClaimedKeywords(raw: String): List<String> {
         val seen = LinkedHashSet<String>()
         val result = mutableListOf<String>()
         for (part in raw.split(',')) {
-            val trimmed = part.trim()
-            if (trimmed.isEmpty()) continue
-            val lower = trimmed.lowercase(Locale.ROOT)
+            val normalized = normalizeClaimedText(part)
+            if (normalized.isEmpty()) continue
+            val lower = normalized.lowercase(Locale.ROOT)
             if (seen.add(lower)) {
-                result.add(trimmed)
+                result.add(normalized)
             }
         }
         return result

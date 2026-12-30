@@ -90,8 +90,10 @@
     <string name="overlay_split_t1_interval_label">T1 int (ms)</string>
     <string name="overlay_split_t1_max_label">T1 max (ms)</string>
     <string name="overlay_split_t1_t2_on_timeout">T2 on timeout</string>
-    <string name="overlay_split_t1_keywords_label">Claimed keywords (com.shopee.id)</string>
-    <string name="overlay_split_t1_keywords_default">Pakai,Diklaim,Terklaim</string>
+    <string name="overlay_split_t1_keywords_label">Button keywords (exact, T1 box)</string>
+    <string name="overlay_split_t1_keywords_default">Pakai,Pakai Nanti,Diklaim,Sudah Diklaim,Terklaim</string>
+    <string name="overlay_split_t1_popup_keywords_label">Popup/toast keywords (contains, optional)</string>
+    <string name="overlay_split_t1_popup_keywords_default">Berhasil Diklaim,Sudah Diklaim,Terklaim</string>
     <string name="overlay_split_handoff_label">T1&#8594;T2 delay (ms)</string>
     <string name="overlay_split_t2_t3_label">T2&#8594;T3 trigger</string>
     <string name="overlay_split_wait_text_mode">Wait Text</string>
@@ -115,7 +117,7 @@
     <string name="overlay_status_invalid_interval">Interval must be 10&#8211;3,600,000 ms.</string>
     <string name="overlay_status_invalid_duration">Duration must be 1&#8211;86,400,000 ms.</string>
     <string name="overlay_status_invalid_split_count">T1 taps must be 1&#8211;15.</string>
-    <string name="overlay_status_invalid_split_interval">T1 interval must be 80&#8211;5,000 ms.</string>
+    <string name="overlay_status_invalid_split_interval">T1 interval must be 100&#8211;5,000 ms.</string>
     <string name="overlay_status_invalid_split_t1_max">T1 max must be 200&#8211;60,000 ms.</string>
     <string name="overlay_status_invalid_split_t1_keywords">Enter at least one claimed keyword.</string>
     <string name="overlay_status_invalid_split_handoff">Handoff delay must be 0&#8211;30,000 ms.</string>
@@ -135,6 +137,7 @@
     <string name="overlay_status_split_t1">T1 &#183; Claiming (%1$d taps)</string>
     <string name="overlay_status_split_t1_fixed">T1 &#183; Firing Claim (%1$d/%2$d)</string>
     <string name="overlay_status_split_t1_fail">T1 failed &#183; Not claimed (%1$d taps)</string>
+    <string name="overlay_status_split_t1_perm">T1 aborted &#183; Permission dialog (%1$d taps)</string>
     <string name="overlay_status_split_handoff">Handoff &#183; Waiting %1$d ms</string>
     <string name="overlay_status_split_t2">T2 &#183; Firing Enter</string>
     <string name="overlay_status_split_wait_text">Waiting T3 &#183; \"%1$s\"</string>
@@ -158,6 +161,7 @@
     <string name="overlay_pill_place_t3">PIN3</string>
     <string name="overlay_pill_split_t1">T1:%1$d</string>
     <string name="overlay_pill_split_t1_fail">T1:FAIL</string>
+    <string name="overlay_pill_split_t1_perm">T1:PERM</string>
     <string name="overlay_pill_split_handoff">HND</string>
     <string name="overlay_pill_split_t2">T2</string>
     <string name="overlay_pill_split_wait">W:T3</string>

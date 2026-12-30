@@ -2,23 +2,28 @@ package com.auto.autoclick
 
 import android.os.SystemClock
 import android.view.View
+import android.view.accessibility.AccessibilityEvent
 import android.widget.EditText
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.textview.MaterialTextView
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Floating overlay controller for Split Voucher mode (T1 Claim -> T2 Enter -> T3 Order).
  *
  * Persists all configuration and pin coordinates under its own [modePrefsName] namespace.
- * T1 defaults to `Until claimed`, spamming T1 until a claimed keyword appears inside a
- * strict bounding box around T1 (±150px x ±100px) in `com.shopee.id`.
+ * T1 defaults to `Until claimed`, spamming T1 until claimed via two-scope OR detection in
+ * `com.shopee.id` (exact button-state keyword intersecting ±180px x ±100px around T1, OR
+ * optional popup/toast substring match across all `com.shopee.id` windows and notifications).
  */
 class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
@@ -35,6 +40,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     private sealed class SplitOutcome : RunOutcome {
         data class Completed(val totalTaps: Int) : SplitOutcome()
         data class T1Failed(val t1Taps: Int) : SplitOutcome()
+        data class T1PermissionAborted(val t1Taps: Int) : SplitOutcome()
         data class AbortedPriceTooHigh(val priceRp: Long) : SplitOutcome()
         data class TimedOut(val watchText: String, val waitingForPrice: Boolean) : SplitOutcome()
     }
@@ -51,6 +57,13 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     private var splitStage = SplitStage.NONE
     private var splitT1TapCount = 0
     private var lastSplitInspectedSlot: TargetSlot = TargetSlot.T1
+
+    @Volatile
+    private var isT1PollingActive = false
+    private val lastPermissionEventElapsedMs = AtomicLong(Long.MIN_VALUE)
+    private val t1WakeupChannel = Channel<Unit>(capacity = Channel.CONFLATED)
+    private val recentToastLock = Any()
+    private val recentToasts = ArrayDeque<Pair<String, Long>>()
 
     // Split view references
     private var splitPinsToggleButton: MaterialButton? = null
@@ -70,6 +83,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     private var splitT1MaxInput: EditText? = null
     private var splitT1T2OnTimeoutCheckbox: MaterialCheckBox? = null
     private var splitT1KeywordsInput: EditText? = null
+    private var splitT1PopupKeywordsInput: EditText? = null
     private var splitT1FixedCountGroup: View? = null
     private var splitT1CountInput: EditText? = null
 
@@ -103,6 +117,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1MaxInput = root.findViewById(R.id.splitT1MaxInput)
         splitT1T2OnTimeoutCheckbox = root.findViewById(R.id.splitT1T2OnTimeoutCheckbox)
         splitT1KeywordsInput = root.findViewById(R.id.splitT1KeywordsInput)
+        splitT1PopupKeywordsInput = root.findViewById(R.id.splitT1PopupKeywordsInput)
         splitT1FixedCountGroup = root.findViewById(R.id.splitT1FixedCountGroup)
         splitT1CountInput = root.findViewById(R.id.splitT1CountInput)
 
@@ -137,6 +152,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1MaxInput = null
         splitT1T2OnTimeoutCheckbox = null
         splitT1KeywordsInput = null
+        splitT1PopupKeywordsInput = null
         splitT1FixedCountGroup = null
         splitT1CountInput = null
 
@@ -175,6 +191,10 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             .coerceIn(SplitConfig.MIN_T1_MAX_MS, SplitConfig.MAX_T1_MAX_MS)
         val t1Keywords = modePrefs.getString(KEY_SPLIT_T1_KEYWORDS, SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS)
             ?: SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS
+        val t1PopupKeywords = modePrefs.getString(
+            KEY_SPLIT_T1_POPUP_KEYWORDS,
+            SplitConfig.DEFAULT_T1_POPUP_KEYWORDS
+        ) ?: SplitConfig.DEFAULT_T1_POPUP_KEYWORDS
         val t1T2OnTimeout = modePrefs.getBoolean(
             KEY_SPLIT_T1_T2_ON_TIMEOUT,
             SplitConfig.DEFAULT_T1_T2_ON_TIMEOUT
@@ -212,6 +232,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1IntervalInput?.setText(t1Interval.toString())
         splitT1MaxInput?.setText(t1MaxMs.toString())
         splitT1KeywordsInput?.setText(t1Keywords)
+        splitT1PopupKeywordsInput?.setText(t1PopupKeywords)
         splitT1T2OnTimeoutCheckbox?.isChecked = t1T2OnTimeout
         splitHandoffInput?.setText(handoffMs.toString())
         splitWaitTextInput?.setText(waitText)
@@ -335,6 +356,15 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             }
         }
 
+        splitT1PopupKeywordsInput?.let { input ->
+            installInputFocusHandling(input)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val raw = editable?.toString().orEmpty().trim()
+                modePrefs.edit().putString(KEY_SPLIT_T1_POPUP_KEYWORDS, raw).apply()
+            }
+        }
+
         splitT1T2OnTimeoutCheckbox?.setOnCheckedChangeListener { _, isChecked ->
             if (!isLoadingPrefs) {
                 modePrefs.edit().putBoolean(KEY_SPLIT_T1_T2_ON_TIMEOUT, isChecked).apply()
@@ -438,6 +468,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitHandoffInput,
         splitT1MaxInput,
         splitT1KeywordsInput,
+        splitT1PopupKeywordsInput,
         splitT1CountInput,
         splitWaitTextInput,
         splitMaxPriceInput,
@@ -499,50 +530,97 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         if (config.t1Mode == T1Mode.UNTIL_CLAIMED) {
             val t1StartElapsed = SystemClock.elapsedRealtime()
             val t1DeadlineElapsed = t1StartElapsed + config.t1MaxMs
-            val keywords = ClickSchedule.parseClaimedKeywords(config.t1ClaimedKeywords)
+            val buttonKeywords = ClickSchedule.parseClaimedKeywords(config.t1ClaimedKeywords)
+            val popupKeywords = ClickSchedule.parseClaimedKeywords(config.t1PopupKeywords)
             val t1CenterX = run.t1X.roundToInt()
             val t1CenterY = run.t1Y.roundToInt()
             var claimed = false
-            var nextTapElapsed = t1StartElapsed
+            var permissionAborted = false
 
-            while (currentCoroutineContext().isActive) {
-                if (isT1Claimed(t1CenterX, t1CenterY, keywords)) {
-                    claimed = true
-                    break
-                }
-                val nowElapsed = SystemClock.elapsedRealtime()
-                if (nowElapsed >= t1DeadlineElapsed) {
-                    break
-                }
+            drainT1Wakeups()
+            isT1PollingActive = true
+            try {
+                while (currentCoroutineContext().isActive) {
+                    if (isPermissionDialogActive(t1StartElapsed)) {
+                        permissionAborted = true
+                        break
+                    }
+                    // Claimed detection is active ONLY after at least 1 T1 tap has been dispatched.
+                    if (t1Taps >= 1 && isT1Claimed(t1CenterX, t1CenterY, buttonKeywords, popupKeywords, t1StartElapsed)) {
+                        claimed = true
+                        break
+                    }
+                    if (SystemClock.elapsedRealtime() >= t1DeadlineElapsed) {
+                        break
+                    }
 
-                val waitUntilTapMs = nextTapElapsed - nowElapsed
-                if (waitUntilTapMs > 0L) {
-                    val remainingToDeadline = (t1DeadlineElapsed - nowElapsed).coerceAtLeast(1L)
-                    delay(minOf(waitUntilTapMs, SPLIT_WAIT_POLL_MS, remainingToDeadline))
-                    continue
-                }
+                    host.awaitGestureIdle(t1StrokeMs + 120L)
+                    if (!currentCoroutineContext().isActive) return null
+                    if (isPermissionDialogActive(t1StartElapsed)) {
+                        permissionAborted = true
+                        break
+                    }
+                    if (t1Taps >= 1 && isT1Claimed(t1CenterX, t1CenterY, buttonKeywords, popupKeywords, t1StartElapsed)) {
+                        claimed = true
+                        break
+                    }
+                    if (SystemClock.elapsedRealtime() >= t1DeadlineElapsed) {
+                        break
+                    }
 
-                host.awaitGestureIdle(t1StrokeMs + 120L)
-                if (!currentCoroutineContext().isActive) return null
-                if (isT1Claimed(t1CenterX, t1CenterY, keywords)) {
-                    claimed = true
-                    break
-                }
-                if (SystemClock.elapsedRealtime() >= t1DeadlineElapsed) {
-                    break
-                }
+                    val dispatchElapsed = SystemClock.elapsedRealtime()
+                    val dispatched = host.dispatchTap(run.t1X, run.t1Y, t1StrokeMs)
+                    if (dispatched) {
+                        t1Taps++
+                        tapsDispatched.incrementAndGet()
+                        postSplitStage(runToken, SplitStage.T1, t1Taps)
+                    }
+                    host.awaitGestureIdle(t1StrokeMs + 120L)
+                    if (!currentCoroutineContext().isActive) return null
 
-                val dispatchElapsed = SystemClock.elapsedRealtime()
-                if (host.dispatchTap(run.t1X, run.t1Y, t1StrokeMs)) {
-                    t1Taps++
-                    tapsDispatched.incrementAndGet()
-                    postSplitStage(runToken, SplitStage.T1, t1Taps)
+                    // During the remaining interval BEFORE firing the next tap, poll every ~25ms
+                    // (waking immediately on accessibility events) so T1 halts before clicking "Pakai".
+                    val nextTapElapsed = if (dispatched) {
+                        dispatchElapsed + config.t1IntervalMs
+                    } else {
+                        SystemClock.elapsedRealtime() + SPLIT_WAIT_POLL_MS
+                    }
+                    while (currentCoroutineContext().isActive) {
+                        drainT1Wakeups()
+                        if (isPermissionDialogActive(t1StartElapsed)) {
+                            permissionAborted = true
+                            break
+                        }
+                        if (t1Taps >= 1 && isT1Claimed(t1CenterX, t1CenterY, buttonKeywords, popupKeywords, t1StartElapsed)) {
+                            claimed = true
+                            break
+                        }
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        if (nowElapsed >= t1DeadlineElapsed) {
+                            break
+                        }
+                        val waitUntilTapMs = nextTapElapsed - nowElapsed
+                        if (waitUntilTapMs <= 0L) {
+                            break
+                        }
+                        val remainingToDeadline = (t1DeadlineElapsed - nowElapsed).coerceAtLeast(1L)
+                        val sleepMs = minOf(waitUntilTapMs, SPLIT_WAIT_POLL_MS, remainingToDeadline)
+                        withTimeoutOrNull(sleepMs) {
+                            t1WakeupChannel.receive()
+                        }
+                    }
+                    if (permissionAborted || claimed) {
+                        break
+                    }
                 }
-                host.awaitGestureIdle(t1StrokeMs + 120L)
-                nextTapElapsed = dispatchElapsed + config.t1IntervalMs
+            } finally {
+                isT1PollingActive = false
             }
 
             if (!currentCoroutineContext().isActive) return null
+            if (permissionAborted) {
+                return SplitOutcome.T1PermissionAborted(t1Taps)
+            }
             if (!claimed && !config.t1T2OnTimeout) {
                 return SplitOutcome.T1Failed(t1Taps)
             }
@@ -673,18 +751,110 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         return SplitOutcome.Completed(tapsDispatched.get())
     }
 
-    private fun isT1Claimed(centerX: Int, centerY: Int, keywords: List<String>): Boolean {
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        val eventPkg = event.packageName?.toString() ?: return
+        val nowElapsed = SystemClock.elapsedRealtime()
+
+        if (NodeInspector.isPermissionControllerPackage(eventPkg)) {
+            lastPermissionEventElapsedMs.set(nowElapsed)
+            if (isT1PollingActive) {
+                t1WakeupChannel.trySend(Unit)
+            }
+            return
+        }
+
+        if (eventPkg != NodeInspector.SHOPEE_MAIN_PACKAGE) {
+            return
+        }
+
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            val texts = event.text
+            if (!texts.isNullOrEmpty()) {
+                for (item in texts) {
+                    val raw = item?.toString() ?: continue
+                    if (raw.isNotBlank()) {
+                        recordToast(raw, nowElapsed)
+                    }
+                }
+            }
+            if (isT1PollingActive) {
+                t1WakeupChannel.trySend(Unit)
+            }
+        } else if (isT1PollingActive) {
+            t1WakeupChannel.trySend(Unit)
+        }
+    }
+
+    private fun recordToast(text: String, elapsedMs: Long) {
+        synchronized(recentToastLock) {
+            recentToasts.addLast(text to elapsedMs)
+            val cutoff = elapsedMs - TOAST_RETENTION_MS
+            while (recentToasts.isNotEmpty() && recentToasts.first().second < cutoff) {
+                recentToasts.removeFirst()
+            }
+            while (recentToasts.size > MAX_RECENT_TOASTS) {
+                recentToasts.removeFirst()
+            }
+        }
+    }
+
+    private fun snapshotRecentToasts(minElapsedMs: Long): List<Pair<String, Long>> {
+        synchronized(recentToastLock) {
+            return recentToasts.filter { it.second >= minElapsedMs }
+        }
+    }
+
+    private fun drainT1Wakeups() {
+        while (t1WakeupChannel.tryReceive().isSuccess) {
+            // Drain stale signals before waiting for fresh events.
+        }
+    }
+
+    private fun isPermissionDialogActive(t1StartElapsed: Long): Boolean {
+        if (lastPermissionEventElapsedMs.get() >= t1StartElapsed) {
+            return true
+        }
+        return NodeInspector.hasPermissionControllerWindow(host.getInteractiveWindows())
+    }
+
+    private fun isT1Claimed(
+        centerX: Int,
+        centerY: Int,
+        buttonKeywords: List<String>,
+        popupKeywords: List<String>,
+        t1StartElapsed: Long
+    ): Boolean {
+        if (popupKeywords.isNotEmpty()) {
+            val toasts = snapshotRecentToasts(t1StartElapsed)
+            if (NodeInspector.matchesClaimedToastSince(toasts, t1StartElapsed, popupKeywords)) {
+                return true
+            }
+        }
+
         val currentWindows = host.getInteractiveWindows()
-        return NodeInspector.hasClaimedKeywordInBox(
-            windows = currentWindows,
-            targetPackage = NodeInspector.SHOPEE_MAIN_PACKAGE,
-            ownPackageName = host.ownPackageName,
-            centerX = centerX,
-            centerY = centerY,
-            keywords = keywords,
-            halfWidthPx = SplitConfig.T1_CLAIM_BOX_HALF_WIDTH_PX,
-            halfHeightPx = SplitConfig.T1_CLAIM_BOX_HALF_HEIGHT_PX
-        )
+        if (NodeInspector.hasClaimedKeywordInBox(
+                windows = currentWindows,
+                targetPackage = NodeInspector.SHOPEE_MAIN_PACKAGE,
+                ownPackageName = host.ownPackageName,
+                centerX = centerX,
+                centerY = centerY,
+                keywords = buttonKeywords,
+                halfWidthPx = SplitConfig.T1_CLAIM_BOX_HALF_WIDTH_PX,
+                halfHeightPx = SplitConfig.T1_CLAIM_BOX_HALF_HEIGHT_PX
+            )
+        ) {
+            return true
+        }
+
+        if (popupKeywords.isNotEmpty()) {
+            return NodeInspector.hasClaimedPopupKeywordInWindows(
+                windows = currentWindows,
+                targetPackage = NodeInspector.SHOPEE_MAIN_PACKAGE,
+                ownPackageName = host.ownPackageName,
+                keywords = popupKeywords
+            )
+        }
+        return false
     }
 
     private fun postSplitStage(runToken: Int, stage: SplitStage, t1Count: Int) {
@@ -713,6 +883,13 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 lastStatusIsError = true
             }
 
+            is SplitOutcome.T1PermissionAborted -> {
+                splitStage = SplitStage.T1_PERM
+                splitT1TapCount = splitOutcome.t1Taps
+                lastStatusMessage = getString(R.string.overlay_status_split_t1_perm, splitOutcome.t1Taps)
+                lastStatusIsError = true
+            }
+
             is SplitOutcome.AbortedPriceTooHigh -> {
                 splitStage = SplitStage.ABORTED
                 lastStatusMessage = getString(
@@ -735,6 +912,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     }
 
     override fun onRunStopped() {
+        isT1PollingActive = false
         activeSplitConfig = null
         splitStage = SplitStage.NONE
         splitT1TapCount = 0
@@ -834,6 +1012,15 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 PillState(
                     dotColor = err,
                     labelText = getString(R.string.overlay_pill_split_t1_fail),
+                    labelColor = err
+                )
+            }
+
+            SplitStage.T1_PERM -> {
+                val err = errorColor()
+                PillState(
+                    dotColor = err,
+                    labelText = getString(R.string.overlay_pill_split_t1_perm),
                     labelColor = err
                 )
             }
@@ -978,6 +1165,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         )
         val t1KeywordsRaw = splitT1KeywordsInput?.text?.toString().orEmpty().trim()
         val parsedKeywords = ClickSchedule.parseClaimedKeywords(t1KeywordsRaw)
+        val t1PopupKeywordsRaw = splitT1PopupKeywordsInput?.text?.toString().orEmpty().trim()
         val t1T2OnTimeout = splitT1T2OnTimeoutCheckbox?.isChecked ?: SplitConfig.DEFAULT_T1_T2_ON_TIMEOUT
 
         if (splitT1Mode == T1Mode.UNTIL_CLAIMED) {
@@ -1064,6 +1252,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             t1IntervalMs = t1IntervalMs,
             t1MaxMs = t1MaxMs ?: SplitConfig.DEFAULT_T1_MAX_MS,
             t1ClaimedKeywords = t1KeywordsRaw.ifEmpty { SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS },
+            t1PopupKeywords = t1PopupKeywordsRaw,
             t1T2OnTimeout = t1T2OnTimeout,
             handoffDelayMs = handoffDelayMs,
             t2ToT3Mode = splitT2ToT3Mode,
@@ -1083,6 +1272,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             .putLong(KEY_SPLIT_T1_INTERVAL_MS, config.t1IntervalMs)
             .putLong(KEY_SPLIT_T1_MAX_MS, config.t1MaxMs)
             .putString(KEY_SPLIT_T1_KEYWORDS, config.t1ClaimedKeywords)
+            .putString(KEY_SPLIT_T1_POPUP_KEYWORDS, config.t1PopupKeywords)
             .putBoolean(KEY_SPLIT_T1_T2_ON_TIMEOUT, config.t1T2OnTimeout)
             .putLong(KEY_SPLIT_HANDOFF_MS, config.handoffDelayMs)
             .putString(KEY_SPLIT_T2_T3_MODE, config.t2ToT3Mode.name)
@@ -1107,6 +1297,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         private const val KEY_SPLIT_T1_INTERVAL_MS = "split_t1_interval_ms"
         private const val KEY_SPLIT_T1_MAX_MS = "split_t1_max_ms"
         private const val KEY_SPLIT_T1_KEYWORDS = "split_t1_keywords"
+        private const val KEY_SPLIT_T1_POPUP_KEYWORDS = "split_t1_popup_keywords"
         private const val KEY_SPLIT_T1_T2_ON_TIMEOUT = "split_t1_t2_on_timeout"
         private const val KEY_SPLIT_HANDOFF_MS = "split_handoff_ms"
         private const val KEY_SPLIT_T2_T3_MODE = "split_t2_t3_mode"
@@ -1118,5 +1309,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         private const val KEY_SPLIT_FIXED_DELAY_MS = "split_fixed_delay_ms"
 
         private const val SPLIT_WAIT_POLL_MS = 25L
+        private const val TOAST_RETENTION_MS = 15_000L
+        private const val MAX_RECENT_TOASTS = 20
     }
 }

@@ -15,6 +15,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -394,6 +395,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     protected open fun onMarkerEditingStarted(slot: TargetSlot) {}
     protected open fun onMarkerLocked(slot: TargetSlot, restorePanel: Boolean) {}
     protected open fun onMarkerUpdated(slot: TargetSlot) {}
+    open fun onAccessibilityEvent(event: AccessibilityEvent) {}
 
     // ---- Helpers available to subclasses ----
 

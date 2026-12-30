@@ -57,7 +57,6 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
         get() = packageName
 
     private val gestureInFlight = AtomicBoolean(false)
-    private var lastAccessibilityEventMs = 0L
     private var activeController: BaseOverlayController? = null
 
     override fun onServiceConnected() {
@@ -76,11 +75,7 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val nowMs = SystemClock.elapsedRealtime()
-        if (nowMs - lastAccessibilityEventMs < ACCESSIBILITY_EVENT_THROTTLE_MS) {
-            return
-        }
-        lastAccessibilityEventMs = nowMs
+        activeController?.onAccessibilityEvent(event)
     }
 
     override fun onInterrupt() {
@@ -223,7 +218,6 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
 
     companion object {
         private const val GESTURE_POLL_MS = 10L
-        private const val ACCESSIBILITY_EVENT_THROTTLE_MS = 200L
 
         private val mainHandler = Handler(Looper.getMainLooper())
 

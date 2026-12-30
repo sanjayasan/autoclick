@@ -153,6 +153,10 @@ data class InspectedNodeInfo(
 object NodeInspector {
     const val SHOPEE_MAIN_PACKAGE = "com.shopee.id"
     const val SHOPEE_LITE_PACKAGE = "com.shopee.lite.id"
+    val PERMISSION_CONTROLLER_PACKAGES: Set<String> = setOf(
+        "com.google.android.permissioncontroller",
+        "com.android.permissioncontroller"
+    )
     const val LOADING_KEYWORD = "memuat"
     const val PRICE_TOO_HIGH_CONFIRM_INTERVAL_MS = 150L
     const val PRICE_TOO_HIGH_CONSECUTIVE_REQUIRED = 2
@@ -222,18 +226,74 @@ object NodeInspector {
         return cx in box.left..box.right && cy in box.top..box.bottom
     }
 
-    internal fun matchesClaimedKeyword(
+    internal fun isPermissionControllerPackage(packageName: String?): Boolean {
+        return packageName != null && packageName in PERMISSION_CONTROLLER_PACKAGES
+    }
+
+    /**
+     * Primary button-state claimed check: normalizes whitespace (so multi-line labels like
+     * "Pakai\nNanti" match "Pakai Nanti") and requires case-insensitive EXACT match against
+     * `text` or `contentDescription` to avoid false triggers from subtitles.
+     */
+    internal fun matchesClaimedButtonKeyword(
         nodeText: String?,
         contentDescription: String?,
         isVisibleToUser: Boolean,
         keywords: List<String>
     ): Boolean {
         if (!isVisibleToUser || keywords.isEmpty()) return false
+        val normalizedText = ClickSchedule.normalizeClaimedText(nodeText)
+        val normalizedDesc = ClickSchedule.normalizeClaimedText(contentDescription)
+        if (normalizedText.isEmpty() && normalizedDesc.isEmpty()) return false
         for (keyword in keywords) {
-            val needle = keyword.trim()
+            val needle = ClickSchedule.normalizeClaimedText(keyword)
             if (needle.isEmpty()) continue
-            if (nodeText?.contains(needle, ignoreCase = true) == true) return true
-            if (contentDescription?.contains(needle, ignoreCase = true) == true) return true
+            if (normalizedText.isNotEmpty() && normalizedText.equals(needle, ignoreCase = true)) return true
+            if (normalizedDesc.isNotEmpty() && normalizedDesc.equals(needle, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    /**
+     * Fast-path popup/toast claimed check: normalizes whitespace and performs case-insensitive
+     * substring (`contains`) match against `text` or `contentDescription`.
+     */
+    internal fun matchesClaimedPopupKeyword(
+        nodeText: String?,
+        contentDescription: String?,
+        isVisibleToUser: Boolean,
+        keywords: List<String>
+    ): Boolean {
+        if (!isVisibleToUser || keywords.isEmpty()) return false
+        val normalizedText = ClickSchedule.normalizeClaimedText(nodeText)
+        val normalizedDesc = ClickSchedule.normalizeClaimedText(contentDescription)
+        if (normalizedText.isEmpty() && normalizedDesc.isEmpty()) return false
+        for (keyword in keywords) {
+            val needle = ClickSchedule.normalizeClaimedText(keyword)
+            if (needle.isEmpty()) continue
+            if (normalizedText.isNotEmpty() && normalizedText.contains(needle, ignoreCase = true)) return true
+            if (normalizedDesc.isNotEmpty() && normalizedDesc.contains(needle, ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    internal fun matchesClaimedToastSince(
+        toasts: List<Pair<String, Long>>,
+        minElapsedMs: Long,
+        keywords: List<String>
+    ): Boolean {
+        if (keywords.isEmpty() || toasts.isEmpty()) return false
+        for ((text, elapsedMs) in toasts) {
+            if (elapsedMs < minElapsedMs) continue
+            if (matchesClaimedPopupKeyword(
+                    nodeText = text,
+                    contentDescription = null,
+                    isVisibleToUser = true,
+                    keywords = keywords
+                )
+            ) {
+                return true
+            }
         }
         return false
     }
@@ -362,10 +422,32 @@ object NodeInspector {
     }
 
     /**
-     * Checks whether any visible node belonging to [targetPackage] (excluding [ownPackageName]
-     * and accessibility overlay windows) strictly inside a bounding box centered on
-     * ([centerX], [centerY]) with half-extents ([halfWidthPx], [halfHeightPx]) contains any of
-     * [keywords] (case-insensitive substring match against `text` or `contentDescription`).
+     * Checks whether any active non-overlay accessibility window belongs to Android's
+     * Permission Controller package.
+     */
+    fun hasPermissionControllerWindow(windows: List<AccessibilityWindowInfo>): Boolean {
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                if (isPermissionControllerPackage(root.packageName?.toString())) {
+                    return true
+                }
+            } finally {
+                recycleCompat(root)
+            }
+        }
+        return false
+    }
+
+    /**
+     * Primary claimed check: returns true when any visible node belonging to [targetPackage]
+     * (excluding [ownPackageName] and accessibility overlay windows) whose `boundsInScreen`
+     * INTERSECTS a box centered on ([centerX], [centerY]) with half-extents ([halfWidthPx],
+     * [halfHeightPx]) matches any of [keywords] (whitespace-normalized, case-insensitive exact
+     * match against `text` or `contentDescription`).
      */
     fun hasClaimedKeywordInBox(
         windows: List<AccessibilityWindowInfo>,
@@ -400,7 +482,7 @@ object NodeInspector {
                     continue
                 }
                 val visited = IntArray(1)
-                if (searchClaimedRecursive(root, box, keywords, depth = 0, visited = visited, rect = nodeRect)) {
+                if (searchClaimedButtonRecursive(root, box, keywords, depth = 0, visited = visited, rect = nodeRect)) {
                     return true
                 }
             } finally {
@@ -410,7 +492,42 @@ object NodeInspector {
         return false
     }
 
-    private fun searchClaimedRecursive(
+    /**
+     * Fast-path popup/toast claimed check: scans ALL non-overlay windows belonging to
+     * [targetPackage] (excluding [ownPackageName], with NO bounding box restriction) for any
+     * visible node whose `text` or `contentDescription` matches [keywords] via
+     * whitespace-normalized case-insensitive substring (`contains`) match.
+     */
+    fun hasClaimedPopupKeywordInWindows(
+        windows: List<AccessibilityWindowInfo>,
+        targetPackage: String,
+        ownPackageName: String,
+        keywords: List<String>
+    ): Boolean {
+        if (keywords.isEmpty()) return false
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                val rootPkg = root.packageName?.toString()
+                if (rootPkg == ownPackageName || rootPkg != targetPackage) {
+                    continue
+                }
+                val visited = IntArray(1)
+                if (searchClaimedPopupRecursive(root, keywords, depth = 0, visited = visited)) {
+                    return true
+                }
+            } finally {
+                recycleCompat(root)
+            }
+        }
+        return false
+    }
+
+    private fun searchClaimedButtonRecursive(
         node: AccessibilityNodeInfo,
         box: ScreenBounds,
         keywords: List<String>,
@@ -429,12 +546,13 @@ object NodeInspector {
 
         node.getBoundsInScreen(rect)
         val nodeBounds = ScreenBounds(rect.left, rect.top, rect.right, rect.bottom)
-        if (depth > 0 && !boundsIntersects(nodeBounds, box)) {
+        val intersectsBox = boundsIntersects(nodeBounds, box)
+        if (depth > 0 && !intersectsBox) {
             return false
         }
 
-        if (isNodeCenterInBox(nodeBounds, box) &&
-            matchesClaimedKeyword(
+        if (intersectsBox &&
+            matchesClaimedButtonKeyword(
                 nodeText = node.text?.toString(),
                 contentDescription = node.contentDescription?.toString(),
                 isVisibleToUser = true,
@@ -449,7 +567,47 @@ object NodeInspector {
             if (visited[0] >= MAX_VISITED_NODES) break
             val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
             try {
-                if (searchClaimedRecursive(child, box, keywords, depth + 1, visited, rect)) {
+                if (searchClaimedButtonRecursive(child, box, keywords, depth + 1, visited, rect)) {
+                    return true
+                }
+            } finally {
+                recycleCompat(child)
+            }
+        }
+        return false
+    }
+
+    private fun searchClaimedPopupRecursive(
+        node: AccessibilityNodeInfo,
+        keywords: List<String>,
+        depth: Int,
+        visited: IntArray
+    ): Boolean {
+        if (depth > MAX_TRAVERSAL_DEPTH || visited[0] >= MAX_VISITED_NODES) {
+            return false
+        }
+        visited[0]++
+
+        if (!node.isVisibleToUser) {
+            return false
+        }
+
+        if (matchesClaimedPopupKeyword(
+                nodeText = node.text?.toString(),
+                contentDescription = node.contentDescription?.toString(),
+                isVisibleToUser = true,
+                keywords = keywords
+            )
+        ) {
+            return true
+        }
+
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (visited[0] >= MAX_VISITED_NODES) break
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            try {
+                if (searchClaimedPopupRecursive(child, keywords, depth + 1, visited)) {
                     return true
                 }
             } finally {
