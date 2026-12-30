@@ -60,7 +60,16 @@ data class T1WindowSnapshot(
     val matchedPopupLabel: String? = null,
     val hasEnabledKlaimInBox: Boolean = false,
     val hasAnyKlaimInBox: Boolean = false,
-    val boxNodes: List<T1BoxNode> = emptyList()
+    val boxNodes: List<T1BoxNode> = emptyList(),
+    val outsideBoxTexts: List<String> = emptyList(),
+    val allVisibleTexts: List<String> = emptyList()
+)
+
+data class PageSwapEvaluation(
+    val isSwap: Boolean,
+    val remainingCount: Int,
+    val initialAnchorCount: Int,
+    val newTexts: List<String>
 )
 
 data class CheckoutSnapshot(
@@ -193,6 +202,13 @@ object NodeInspector {
         "com.android.permissioncontroller"
     )
     const val LOADING_KEYWORD = "memuat"
+    const val REMINDER_TOAST_KEYWORD = "nantikan"
+    const val PAGE_CHANGE_MAX_ANCHORS = 15
+    const val PAGE_CHANGE_MIN_ANCHORS = 3
+    const val PAGE_CHANGE_MIN_TEXT_LENGTH = 4
+    const val PAGE_CHANGE_MIN_NEW_TEXTS = 2
+    private const val MAX_PAGE_CHANGE_VISIBLE_TEXTS = 200
+    private val IGNORED_WINDOW_CLASS_SUBSTRINGS = listOf("dialog", "toast", "popup", "overlay")
     const val PRICE_TOO_HIGH_CONFIRM_INTERVAL_MS = 150L
     const val PRICE_TOO_HIGH_CONSECUTIVE_REQUIRED = 2
 
@@ -265,6 +281,79 @@ object NodeInspector {
 
     internal fun isPermissionControllerPackage(packageName: String?): Boolean {
         return packageName != null && packageName in PERMISSION_CONTROLLER_PACKAGES
+    }
+
+    internal fun isIgnoredWindowClassName(className: String?): Boolean {
+        if (className.isNullOrBlank()) return true
+        return IGNORED_WINDOW_CLASS_SUBSTRINGS.any { className.contains(it, ignoreCase = true) }
+    }
+
+    internal fun isPageClassChange(initialClassName: String?, newClassName: String?): Boolean {
+        if (initialClassName.isNullOrBlank() || newClassName.isNullOrBlank()) return false
+        if (isIgnoredWindowClassName(newClassName)) return false
+        return newClassName != initialClassName
+    }
+
+    internal fun normalizePageAnchorText(raw: String?): String? {
+        val normalized = ClickSchedule.normalizeClaimedText(raw)
+        return normalized.takeIf { it.length >= PAGE_CHANGE_MIN_TEXT_LENGTH }
+    }
+
+    internal fun isIgnoredPageSwapText(normalizedText: String): Boolean {
+        return normalizedText.contains(LOADING_KEYWORD, ignoreCase = true) ||
+            normalizedText.contains(REMINDER_TOAST_KEYWORD, ignoreCase = true)
+    }
+
+    internal fun evaluatePageSwap(
+        initialAnchors: Collection<String>,
+        currentVisibleTexts: Collection<String>
+    ): PageSwapEvaluation {
+        val anchorCount = initialAnchors.size
+        if (anchorCount < PAGE_CHANGE_MIN_ANCHORS) {
+            return PageSwapEvaluation(
+                isSwap = false,
+                remainingCount = 0,
+                initialAnchorCount = anchorCount,
+                newTexts = emptyList()
+            )
+        }
+
+        val initialLower = HashSet<String>(anchorCount * 2)
+        for (anchor in initialAnchors) {
+            val norm = normalizePageAnchorText(anchor) ?: continue
+            initialLower.add(norm.lowercase(Locale.ROOT))
+        }
+
+        val currentLower = HashSet<String>()
+        val newTexts = mutableListOf<String>()
+        val seenNewLower = HashSet<String>()
+        for (raw in currentVisibleTexts) {
+            val norm = normalizePageAnchorText(raw) ?: continue
+            val lower = norm.lowercase(Locale.ROOT)
+            currentLower.add(lower)
+            if (lower !in initialLower && !isIgnoredPageSwapText(norm) && seenNewLower.add(lower)) {
+                newTexts.add(norm)
+            }
+        }
+
+        var remainingCount = 0
+        for (lower in initialLower) {
+            if (lower in currentLower) {
+                remainingCount++
+            }
+        }
+
+        val fewerThanQuarterRemain = remainingCount * 4 < initialLower.size
+        val isSwap = initialLower.size >= PAGE_CHANGE_MIN_ANCHORS &&
+            fewerThanQuarterRemain &&
+            newTexts.size >= PAGE_CHANGE_MIN_NEW_TEXTS
+
+        return PageSwapEvaluation(
+            isSwap = isSwap,
+            remainingCount = remainingCount,
+            initialAnchorCount = initialLower.size,
+            newTexts = newTexts
+        )
     }
 
     /**
@@ -540,16 +629,19 @@ object NodeInspector {
         centerY: Int,
         buttonKeywords: List<String>,
         popupKeywords: List<String>,
+        collectVisibleTexts: Boolean = false,
         halfWidthPx: Int = SplitConfig.T1_CLAIM_BOX_HALF_WIDTH_PX,
         halfHeightPx: Int = SplitConfig.T1_CLAIM_BOX_HALF_HEIGHT_PX
     ): T1WindowSnapshot {
         val box = createCenteredBox(centerX, centerY, halfWidthPx, halfHeightPx)
         val boxRect = Rect(box.left, box.top, box.right, box.bottom)
         val windowRect = Rect()
+        val scanFullTree = popupKeywords.isNotEmpty() || collectVisibleTexts
         val state = T1ScanState(
             boxRect = boxRect,
             buttonKeywords = buttonKeywords,
-            popupKeywords = popupKeywords
+            popupKeywords = popupKeywords,
+            collectVisibleTexts = collectVisibleTexts
         )
 
         for (window in windows) {
@@ -559,6 +651,21 @@ object NodeInspector {
 
             val root = runCatching { window.root }.getOrNull() ?: continue
             try {
+                val initialPkg = root.packageName?.toString()
+                if (isPermissionControllerPackage(initialPkg)) {
+                    state.hasPermissionWindow = true
+                    continue
+                }
+                if (initialPkg == ownPackageName || initialPkg != targetPackage) {
+                    continue
+                }
+
+                // Refresh each target-app root before traversing so cached trees don't lag.
+                val refreshed = runCatching { root.refresh() }.getOrDefault(false)
+                if (!refreshed) {
+                    continue
+                }
+
                 val rootPkg = root.packageName?.toString()
                 if (isPermissionControllerPackage(rootPkg)) {
                     state.hasPermissionWindow = true
@@ -570,7 +677,7 @@ object NodeInspector {
 
                 window.getBoundsInScreen(windowRect)
                 val windowIntersectsBox = Rect.intersects(windowRect, boxRect)
-                if (!windowIntersectsBox && popupKeywords.isEmpty()) {
+                if (!windowIntersectsBox && !scanFullTree) {
                     continue
                 }
 
@@ -578,6 +685,7 @@ object NodeInspector {
                 scanT1Recursive(
                     node = root,
                     windowIntersectsBox = windowIntersectsBox,
+                    scanFullTree = scanFullTree,
                     depth = 0,
                     visited = visited,
                     state = state
@@ -595,7 +703,9 @@ object NodeInspector {
             matchedPopupLabel = state.matchedPopupLabel,
             hasEnabledKlaimInBox = state.hasEnabledKlaimInBox,
             hasAnyKlaimInBox = state.hasAnyKlaimInBox,
-            boxNodes = state.boxNodes
+            boxNodes = state.boxNodes,
+            outsideBoxTexts = state.outsideBoxTexts,
+            allVisibleTexts = state.allVisibleTexts
         )
     }
 
@@ -603,6 +713,7 @@ object NodeInspector {
         val boxRect: Rect,
         val buttonKeywords: List<String>,
         val popupKeywords: List<String>,
+        val collectVisibleTexts: Boolean,
         var hasPermissionWindow: Boolean = false,
         var matchedButtonKeyword: String? = null,
         var matchedButtonNode: T1BoxNode? = null,
@@ -611,12 +722,17 @@ object NodeInspector {
         var hasEnabledKlaimInBox: Boolean = false,
         var hasAnyKlaimInBox: Boolean = false,
         val boxNodes: MutableList<T1BoxNode> = mutableListOf(),
+        val outsideBoxTexts: MutableList<String> = mutableListOf(),
+        val outsideBoxTextsLower: HashSet<String> = HashSet(),
+        val allVisibleTexts: MutableList<String> = mutableListOf(),
+        val allVisibleTextsLower: HashSet<String> = HashSet(),
         val rect: Rect = Rect()
     )
 
     private fun scanT1Recursive(
         node: AccessibilityNodeInfo,
         windowIntersectsBox: Boolean,
+        scanFullTree: Boolean,
         depth: Int,
         visited: IntArray,
         state: T1ScanState
@@ -636,13 +752,18 @@ object NodeInspector {
             node.getBoundsInScreen(state.rect)
             rectIsEmpty = state.rect.isEmpty
             intersectsBox = !rectIsEmpty && Rect.intersects(state.rect, state.boxRect)
-            if (depth > 0 && !intersectsBox && !rectIsEmpty && state.popupKeywords.isEmpty()) {
+            if (depth > 0 && !intersectsBox && !rectIsEmpty && !scanFullTree) {
                 return
             }
         }
 
         val textStr = node.text?.toString()
         val descStr = node.contentDescription?.toString()
+
+        if (state.collectVisibleTexts) {
+            collectPageTextCandidate(textStr, intersectsBox, state)
+            collectPageTextCandidate(descStr, intersectsBox, state)
+        }
 
         if (intersectsBox) {
             val normText = ClickSchedule.normalizeClaimedText(textStr)
@@ -711,6 +832,7 @@ object NodeInspector {
                 scanT1Recursive(
                     node = child,
                     windowIntersectsBox = windowIntersectsBox,
+                    scanFullTree = scanFullTree,
                     depth = depth + 1,
                     visited = visited,
                     state = state
@@ -718,6 +840,26 @@ object NodeInspector {
             } finally {
                 recycleCompat(child)
             }
+        }
+    }
+
+    private fun collectPageTextCandidate(
+        raw: String?,
+        intersectsBox: Boolean,
+        state: T1ScanState
+    ) {
+        val norm = normalizePageAnchorText(raw) ?: return
+        val lower = norm.lowercase(Locale.ROOT)
+        if (state.allVisibleTexts.size < MAX_PAGE_CHANGE_VISIBLE_TEXTS &&
+            state.allVisibleTextsLower.add(lower)
+        ) {
+            state.allVisibleTexts.add(norm)
+        }
+        if (!intersectsBox &&
+            state.outsideBoxTexts.size < PAGE_CHANGE_MAX_ANCHORS &&
+            state.outsideBoxTextsLower.add(lower)
+        ) {
+            state.outsideBoxTexts.add(norm)
         }
     }
 

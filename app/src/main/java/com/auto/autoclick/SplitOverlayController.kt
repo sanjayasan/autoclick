@@ -10,6 +10,7 @@ import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.textview.MaterialTextView
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
@@ -21,9 +22,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Floating overlay controller for Split Voucher mode (T1 Claim -> T2 Enter -> T3 Order).
  *
  * Persists all configuration and pin coordinates under its own [modePrefsName] namespace.
- * T1 defaults to `Until claimed`, spamming T1 until claimed via two-scope OR detection in
- * `com.shopee.id` (exact button-state keyword intersecting ±250px x ±120px around T1, OR
- * optional popup/toast substring match across all `com.shopee.id` windows and notifications).
+ * T1 defaults to `Until claimed`, spamming T1 until claimed via 3-way OR detection in
+ * `com.shopee.id` (exact button-state keyword intersecting ±250px x ±120px around T1,
+ * optional popup/toast substring match across all `com.shopee.id` windows and notifications,
+ * OR optional page-change detection via activity class change / content swap).
  */
 class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
@@ -45,6 +47,17 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         data class TimedOut(val watchText: String, val waitingForPrice: Boolean) : SplitOutcome()
     }
 
+    private data class PageClassChange(
+        val initialClassName: String,
+        val newClassName: String,
+        val elapsedMs: Long
+    )
+
+    private data class T1ClaimHit(
+        val trigger: String,
+        val detail: String
+    )
+
     override val kind: OverlayKind = OverlayKind.SPLIT
     override val layoutResId: Int = R.layout.overlay_split
     override val panelTitleRes: Int = R.string.overlay_title_split
@@ -61,7 +74,16 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     @Volatile
     private var isT1PollingActive = false
     @Volatile
+    private var isT1PageChangeEnabled = false
+    @Volatile
+    private var currentT1TapsDispatched = 0
+    @Volatile
     private var t1RunStartElapsedMs = 0L
+    @Volatile
+    private var latestShopeeNonDialogClassName: String? = null
+    @Volatile
+    private var t1InitialClassName: String? = null
+    private val pageClassChangeRef = AtomicReference<PageClassChange?>(null)
     private val lastPermissionEventElapsedMs = AtomicLong(Long.MIN_VALUE)
     private val t1WakeupChannel = Channel<Unit>(capacity = Channel.CONFLATED)
     private val recentToastLock = Any()
@@ -85,6 +107,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     private var splitT1UntilClaimedGroup: View? = null
     private var splitT1MaxInput: EditText? = null
     private var splitT1T2OnTimeoutCheckbox: MaterialCheckBox? = null
+    private var splitT1TriggerOnPageChangeCheckbox: MaterialCheckBox? = null
     private var splitT1PauseWhileClaimingCheckbox: MaterialCheckBox? = null
     private var splitT1KeywordsInput: EditText? = null
     private var splitT1PopupKeywordsInput: EditText? = null
@@ -120,6 +143,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1UntilClaimedGroup = root.findViewById(R.id.splitT1UntilClaimedGroup)
         splitT1MaxInput = root.findViewById(R.id.splitT1MaxInput)
         splitT1T2OnTimeoutCheckbox = root.findViewById(R.id.splitT1T2OnTimeoutCheckbox)
+        splitT1TriggerOnPageChangeCheckbox = root.findViewById(R.id.splitT1TriggerOnPageChangeCheckbox)
         splitT1PauseWhileClaimingCheckbox = root.findViewById(R.id.splitT1PauseWhileClaimingCheckbox)
         splitT1KeywordsInput = root.findViewById(R.id.splitT1KeywordsInput)
         splitT1PopupKeywordsInput = root.findViewById(R.id.splitT1PopupKeywordsInput)
@@ -156,6 +180,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1UntilClaimedGroup = null
         splitT1MaxInput = null
         splitT1T2OnTimeoutCheckbox = null
+        splitT1TriggerOnPageChangeCheckbox = null
         splitT1PauseWhileClaimingCheckbox = null
         splitT1KeywordsInput = null
         splitT1PopupKeywordsInput = null
@@ -205,10 +230,25 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             KEY_SPLIT_T1_T2_ON_TIMEOUT,
             SplitConfig.DEFAULT_T1_T2_ON_TIMEOUT
         )
-        val t1PauseWhileClaiming = modePrefs.getBoolean(
-            KEY_SPLIT_T1_PAUSE_WHILE_CLAIMING,
-            SplitConfig.DEFAULT_T1_PAUSE_WHILE_CLAIMING
+        val hasPageChangePref = modePrefs.contains(KEY_SPLIT_T1_TRIGGER_ON_PAGE_CHANGE)
+        val t1TriggerOnPageChange = modePrefs.getBoolean(
+            KEY_SPLIT_T1_TRIGGER_ON_PAGE_CHANGE,
+            SplitConfig.DEFAULT_T1_TRIGGER_ON_PAGE_CHANGE
         )
+        val t1PauseWhileClaiming = if (!hasPageChangePref && t1TriggerOnPageChange) {
+            false
+        } else {
+            modePrefs.getBoolean(
+                KEY_SPLIT_T1_PAUSE_WHILE_CLAIMING,
+                SplitConfig.DEFAULT_T1_PAUSE_WHILE_CLAIMING
+            )
+        }
+        if (!hasPageChangePref) {
+            modePrefs.edit()
+                .putBoolean(KEY_SPLIT_T1_TRIGGER_ON_PAGE_CHANGE, t1TriggerOnPageChange)
+                .putBoolean(KEY_SPLIT_T1_PAUSE_WHILE_CLAIMING, t1PauseWhileClaiming)
+                .apply()
+        }
         val handoffMs = modePrefs.getLong(KEY_SPLIT_HANDOFF_MS, SplitConfig.DEFAULT_HANDOFF_DELAY_MS)
             .coerceIn(SplitConfig.MIN_HANDOFF_DELAY_MS, SplitConfig.MAX_HANDOFF_DELAY_MS)
 
@@ -244,6 +284,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1KeywordsInput?.setText(t1Keywords)
         splitT1PopupKeywordsInput?.setText(t1PopupKeywords)
         splitT1T2OnTimeoutCheckbox?.isChecked = t1T2OnTimeout
+        splitT1TriggerOnPageChangeCheckbox?.isChecked = t1TriggerOnPageChange
         splitT1PauseWhileClaimingCheckbox?.isChecked = t1PauseWhileClaiming
         splitHandoffInput?.setText(handoffMs.toString())
         splitWaitTextInput?.setText(waitText)
@@ -379,6 +420,17 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1T2OnTimeoutCheckbox?.setOnCheckedChangeListener { _, isChecked ->
             if (!isLoadingPrefs) {
                 modePrefs.edit().putBoolean(KEY_SPLIT_T1_T2_ON_TIMEOUT, isChecked).apply()
+            }
+        }
+
+        splitT1TriggerOnPageChangeCheckbox?.setOnCheckedChangeListener { _, isChecked ->
+            if (!isLoadingPrefs) {
+                val editor = modePrefs.edit().putBoolean(KEY_SPLIT_T1_TRIGGER_ON_PAGE_CHANGE, isChecked)
+                if (isChecked && splitT1PauseWhileClaimingCheckbox?.isChecked == true) {
+                    splitT1PauseWhileClaimingCheckbox?.isChecked = false
+                    editor.putBoolean(KEY_SPLIT_T1_PAUSE_WHILE_CLAIMING, false)
+                }
+                editor.apply()
             }
         }
 
@@ -576,6 +628,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 intervalMs = config.t1IntervalMs,
                 maxMs = config.t1MaxMs,
                 pauseWhileClaiming = config.t1PauseWhileClaiming,
+                triggerOnPageChange = config.t1TriggerOnPageChange,
                 buttonKeywords = buttonKeywords,
                 popupKeywords = popupKeywords
             )
@@ -589,8 +642,14 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             var sawKlaimBeforeTap = false
             var isHolding = false
             var holdStartElapsed = 0L
+            var initialAnchors: List<String> = emptyList()
+            var initialClassName: String? = null
 
             drainT1Wakeups()
+            currentT1TapsDispatched = 0
+            t1InitialClassName = null
+            pageClassChangeRef.set(null)
+            isT1PageChangeEnabled = config.t1TriggerOnPageChange
             isT1PollingActive = true
             try {
                 while (currentCoroutineContext().isActive) {
@@ -601,10 +660,16 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                     }
 
                     // Single-pass scan immediately BEFORE each tap.
-                    // Popup/toast claimed check is active ONLY after tap 1.
+                    // Popup/toast and page-change checks are active ONLY after tap 1.
                     val activePopupKeywords = if (t1Taps >= 1) popupKeywords else emptyList()
                     val beforeTapElapsed = SystemClock.elapsedRealtime()
-                    val beforeTapSnap = scanT1(t1CenterX, t1CenterY, buttonKeywords, activePopupKeywords)
+                    val beforeTapSnap = scanT1(
+                        centerX = t1CenterX,
+                        centerY = t1CenterY,
+                        buttonKeywords = buttonKeywords,
+                        popupKeywords = activePopupKeywords,
+                        collectVisibleTexts = config.t1TriggerOnPageChange
+                    )
                     lastSnapshot = beforeTapSnap
                     t1Logger.recordBoxLabels(beforeTapSnap.boxNodes)
 
@@ -614,16 +679,35 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                         break
                     }
                     if (t1Taps >= 1) {
-                        val claimHit = findClaimedHit(beforeTapSnap, popupKeywords, t1StartElapsed)
+                        val claimHit = findClaimedHit(
+                            snapshot = beforeTapSnap,
+                            popupKeywords = popupKeywords,
+                            t1StartElapsed = t1StartElapsed,
+                            triggerOnPageChange = config.t1TriggerOnPageChange,
+                            initialAnchors = initialAnchors
+                        )
                         if (claimHit != null) {
                             claimed = true
-                            exitReason = "CLAIMED ($claimHit)"
+                            exitReason = "${claimHit.trigger} (${claimHit.detail})"
                             break
                         }
                     }
                     if (beforeTapElapsed >= t1DeadlineElapsed) {
-                        exitReason = "TIMEOUT (${config.t1MaxMs}ms, taps=$t1Taps)"
+                        exitReason = "T1:FAIL (TIMEOUT ${config.t1MaxMs}ms, taps=$t1Taps)"
                         break
+                    }
+
+                    // Snapshot the starting com.shopee.id screen immediately BEFORE Tap 1.
+                    if (t1Taps == 0 && config.t1TriggerOnPageChange) {
+                        initialClassName = latestShopeeNonDialogClassName
+                        initialAnchors = beforeTapSnap.outsideBoxTexts
+                        t1InitialClassName = initialClassName
+                        pageClassChangeRef.set(null)
+                        t1Logger.setInitialPageSnapshot(
+                            anchorCount = initialAnchors.size,
+                            className = initialClassName,
+                            sampleAnchors = initialAnchors
+                        )
                     }
 
                     sawKlaimBeforeTap = beforeTapSnap.hasEnabledKlaimInBox
@@ -642,6 +726,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                     val dispatched = host.dispatchTap(run.t1X, run.t1Y, t1StrokeMs)
                     if (dispatched) {
                         t1Taps++
+                        currentT1TapsDispatched = t1Taps
                         lastTapElapsed = dispatchElapsed
                         tapsDispatched.incrementAndGet()
                         postSplitStage(runToken, SplitStage.T1, t1Taps)
@@ -664,8 +749,8 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                     }
 
                     // Immediately AFTER each tap finishes, poll every ~25ms (+ onAccessibilityEvent wakeup):
-                    // 1) Claimed OR check (button-box exact match OR popup/toast match)
-                    // 2) "Pause while claiming" hold guard when Klaim disappeared or became disabled
+                    // 1) 3-way OR claim check (BUTTON | TOAST | PAGE_CLASS/PAGE_SWAP)
+                    // 2) Optional "Pause while claiming" hold guard when Klaim disappeared or became disabled
                     val nextTapElapsed = if (dispatched) {
                         dispatchElapsed + config.t1IntervalMs
                     } else {
@@ -675,7 +760,13 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                         drainT1Wakeups()
                         val pollElapsed = SystemClock.elapsedRealtime()
                         val pollPopupKeywords = if (t1Taps >= 1) popupKeywords else emptyList()
-                        val snap = scanT1(t1CenterX, t1CenterY, buttonKeywords, pollPopupKeywords)
+                        val snap = scanT1(
+                            centerX = t1CenterX,
+                            centerY = t1CenterY,
+                            buttonKeywords = buttonKeywords,
+                            popupKeywords = pollPopupKeywords,
+                            collectVisibleTexts = config.t1TriggerOnPageChange
+                        )
                         lastSnapshot = snap
                         t1Logger.recordBoxLabels(snap.boxNodes)
 
@@ -696,10 +787,16 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                         }
 
                         if (t1Taps >= 1) {
-                            val claimHit = findClaimedHit(snap, popupKeywords, t1StartElapsed)
+                            val claimHit = findClaimedHit(
+                                snapshot = snap,
+                                popupKeywords = popupKeywords,
+                                t1StartElapsed = t1StartElapsed,
+                                triggerOnPageChange = config.t1TriggerOnPageChange,
+                                initialAnchors = initialAnchors
+                            )
                             if (claimHit != null) {
                                 claimed = true
-                                exitReason = "CLAIMED ($claimHit)"
+                                exitReason = "${claimHit.trigger} (${claimHit.detail})"
                                 break
                             }
                         }
@@ -707,9 +804,9 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                         val nowElapsed = SystemClock.elapsedRealtime()
                         if (nowElapsed >= t1DeadlineElapsed) {
                             exitReason = if (isHolding) {
-                                "TIMEOUT_HOLD (${config.t1MaxMs}ms, taps=$t1Taps, held=${nowElapsed - holdStartElapsed}ms)"
+                                "T1:FAIL (TIMEOUT_HOLD ${config.t1MaxMs}ms, taps=$t1Taps, held=${nowElapsed - holdStartElapsed}ms)"
                             } else {
-                                "TIMEOUT (${config.t1MaxMs}ms, taps=$t1Taps)"
+                                "T1:FAIL (TIMEOUT ${config.t1MaxMs}ms, taps=$t1Taps)"
                             }
                             break
                         }
@@ -756,13 +853,17 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
                 }
             } finally {
                 isT1PollingActive = false
+                isT1PageChangeEnabled = false
+                currentT1TapsDispatched = 0
+                t1InitialClassName = null
+                pageClassChangeRef.set(null)
                 val endElapsed = SystemClock.elapsedRealtime()
                 val relEnd = (endElapsed - t1StartElapsed).coerceAtLeast(0L)
                 lastSnapshot?.let { snap ->
                     t1Logger.logBox(relEnd, "final", snap.boxNodes)
                 }
                 val finalReason = if (!claimed && !permissionAborted && config.t1T2OnTimeout &&
-                    exitReason.startsWith("TIMEOUT")
+                    exitReason.startsWith("T1:FAIL")
                 ) {
                     "$exitReason -> T2_ON_TIMEOUT"
                 } else {
@@ -922,7 +1023,28 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             return
         }
 
-        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val className = event.className?.toString()?.trim()
+            if (!NodeInspector.isIgnoredWindowClassName(className)) {
+                latestShopeeNonDialogClassName = className
+                if (isT1PollingActive && isT1PageChangeEnabled && currentT1TapsDispatched >= 1) {
+                    val startClass = t1InitialClassName
+                    if (NodeInspector.isPageClassChange(startClass, className)) {
+                        pageClassChangeRef.compareAndSet(
+                            null,
+                            PageClassChange(
+                                initialClassName = startClass!!,
+                                newClassName = className!!,
+                                elapsedMs = nowElapsed
+                            )
+                        )
+                    }
+                }
+            }
+            if (isT1PollingActive) {
+                t1WakeupChannel.trySend(Unit)
+            }
+        } else if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             val texts = event.text
             if (!texts.isNullOrEmpty()) {
                 val relMs = (nowElapsed - t1RunStartElapsedMs).coerceAtLeast(0L)
@@ -973,7 +1095,8 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         centerX: Int,
         centerY: Int,
         buttonKeywords: List<String>,
-        popupKeywords: List<String>
+        popupKeywords: List<String>,
+        collectVisibleTexts: Boolean
     ): T1WindowSnapshot {
         return NodeInspector.scanT1Windows(
             windows = host.getInteractiveWindows(),
@@ -983,6 +1106,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             centerY = centerY,
             buttonKeywords = buttonKeywords,
             popupKeywords = popupKeywords,
+            collectVisibleTexts = collectVisibleTexts,
             halfWidthPx = SplitConfig.T1_CLAIM_BOX_HALF_WIDTH_PX,
             halfHeightPx = SplitConfig.T1_CLAIM_BOX_HALF_HEIGHT_PX
         )
@@ -995,13 +1119,15 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     private fun findClaimedHit(
         snapshot: T1WindowSnapshot,
         popupKeywords: List<String>,
-        t1StartElapsed: Long
-    ): String? {
+        t1StartElapsed: Long,
+        triggerOnPageChange: Boolean,
+        initialAnchors: List<String>
+    ): T1ClaimHit? {
         if (popupKeywords.isNotEmpty()) {
             val toasts = snapshotRecentToasts(t1StartElapsed)
             val toastHit = NodeInspector.findMatchingClaimedToastSince(toasts, t1StartElapsed, popupKeywords)
             if (toastHit != null) {
-                return "toast:\"${toastHit.first}\" in \"${toastHit.second}\""
+                return T1ClaimHit("TOAST", "toast:\"${toastHit.first}\" in \"${toastHit.second}\"")
             }
         }
 
@@ -1009,13 +1135,41 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         if (btnKeyword != null) {
             val node = snapshot.matchedButtonNode
             val detail = node?.formatCompact() ?: btnKeyword
-            return "box:\"$btnKeyword\" $detail"
+            return T1ClaimHit("BUTTON", "box:\"$btnKeyword\" $detail")
         }
 
         val popupKeyword = snapshot.matchedPopupKeyword
         if (popupKeyword != null) {
             val label = snapshot.matchedPopupLabel ?: popupKeyword
-            return "popup:\"$popupKeyword\" in \"$label\""
+            return T1ClaimHit("TOAST", "popup:\"$popupKeyword\" in \"$label\"")
+        }
+
+        if (triggerOnPageChange) {
+            val classChange = pageClassChangeRef.get()
+            if (classChange != null) {
+                return T1ClaimHit(
+                    "PAGE_CLASS",
+                    "${classChange.initialClassName} -> ${classChange.newClassName}"
+                )
+            }
+
+            val swapEval = NodeInspector.evaluatePageSwap(initialAnchors, snapshot.allVisibleTexts)
+            if (swapEval.isSwap) {
+                val sample = swapEval.newTexts
+                    .take(PAGE_SWAP_SAMPLE_COUNT)
+                    .joinToString(", ") { text ->
+                        val clipped = if (text.length > PAGE_SWAP_SAMPLE_MAX_CHARS) {
+                            text.take(PAGE_SWAP_SAMPLE_MAX_CHARS - 1).trimEnd() + "…"
+                        } else {
+                            text
+                        }
+                        "\"$clipped\""
+                    }
+                return T1ClaimHit(
+                    "PAGE_SWAP",
+                    "rem=${swapEval.remainingCount}/${swapEval.initialAnchorCount}, new=${swapEval.newTexts.size}: $sample"
+                )
+            }
         }
         return null
     }
@@ -1086,6 +1240,10 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
     override fun onRunStopped() {
         isT1PollingActive = false
+        isT1PageChangeEnabled = false
+        currentT1TapsDispatched = 0
+        t1InitialClassName = null
+        pageClassChangeRef.set(null)
         activeSplitConfig = null
         splitStage = SplitStage.NONE
         splitT1TapCount = 0
@@ -1095,6 +1253,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         splitT1UntilClaimedButton?.isEnabled = isIdle
         splitT1FixedCountButton?.isEnabled = isIdle
         splitT1T2OnTimeoutCheckbox?.isEnabled = isIdle
+        splitT1TriggerOnPageChangeCheckbox?.isEnabled = isIdle
         splitT1PauseWhileClaimingCheckbox?.isEnabled = isIdle
         splitWaitPriceCheckbox?.isEnabled = isIdle
         updateWaitPriceInputState()
@@ -1341,6 +1500,8 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         val parsedKeywords = ClickSchedule.parseClaimedKeywords(t1KeywordsRaw)
         val t1PopupKeywordsRaw = splitT1PopupKeywordsInput?.text?.toString().orEmpty().trim()
         val t1T2OnTimeout = splitT1T2OnTimeoutCheckbox?.isChecked ?: SplitConfig.DEFAULT_T1_T2_ON_TIMEOUT
+        val t1TriggerOnPageChange = splitT1TriggerOnPageChangeCheckbox?.isChecked
+            ?: SplitConfig.DEFAULT_T1_TRIGGER_ON_PAGE_CHANGE
         val t1PauseWhileClaiming = splitT1PauseWhileClaimingCheckbox?.isChecked
             ?: SplitConfig.DEFAULT_T1_PAUSE_WHILE_CLAIMING
 
@@ -1430,6 +1591,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             t1ClaimedKeywords = t1KeywordsRaw.ifEmpty { SplitConfig.DEFAULT_T1_CLAIMED_KEYWORDS },
             t1PopupKeywords = t1PopupKeywordsRaw,
             t1T2OnTimeout = t1T2OnTimeout,
+            t1TriggerOnPageChange = t1TriggerOnPageChange,
             t1PauseWhileClaiming = t1PauseWhileClaiming,
             handoffDelayMs = handoffDelayMs,
             t2ToT3Mode = splitT2ToT3Mode,
@@ -1451,6 +1613,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             .putString(KEY_SPLIT_T1_KEYWORDS, config.t1ClaimedKeywords)
             .putString(KEY_SPLIT_T1_POPUP_KEYWORDS, config.t1PopupKeywords)
             .putBoolean(KEY_SPLIT_T1_T2_ON_TIMEOUT, config.t1T2OnTimeout)
+            .putBoolean(KEY_SPLIT_T1_TRIGGER_ON_PAGE_CHANGE, config.t1TriggerOnPageChange)
             .putBoolean(KEY_SPLIT_T1_PAUSE_WHILE_CLAIMING, config.t1PauseWhileClaiming)
             .putLong(KEY_SPLIT_HANDOFF_MS, config.handoffDelayMs)
             .putString(KEY_SPLIT_T2_T3_MODE, config.t2ToT3Mode.name)
@@ -1477,6 +1640,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         private const val KEY_SPLIT_T1_KEYWORDS = "split_t1_keywords"
         private const val KEY_SPLIT_T1_POPUP_KEYWORDS = "split_t1_popup_keywords"
         private const val KEY_SPLIT_T1_T2_ON_TIMEOUT = "split_t1_t2_on_timeout"
+        private const val KEY_SPLIT_T1_TRIGGER_ON_PAGE_CHANGE = "split_t1_trigger_on_page_change"
         private const val KEY_SPLIT_T1_PAUSE_WHILE_CLAIMING = "split_t1_pause_while_claiming"
         private const val KEY_SPLIT_HANDOFF_MS = "split_handoff_ms"
         private const val KEY_SPLIT_T2_T3_MODE = "split_t2_t3_mode"
@@ -1490,5 +1654,7 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
         private const val SPLIT_WAIT_POLL_MS = 25L
         private const val TOAST_RETENTION_MS = 15_000L
         private const val MAX_RECENT_TOASTS = 20
+        private const val PAGE_SWAP_SAMPLE_COUNT = 5
+        private const val PAGE_SWAP_SAMPLE_MAX_CHARS = 32
     }
 }

@@ -10,6 +10,8 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
     private val lock = Any()
     private val configLines = mutableListOf<String>()
     private val eventLines = ArrayDeque<String>()
+    private var initPageLineIndex = -1
+    private var initialAnchorCount: Int = 0
     private var droppedLines = 0
     private var lastNonEmptyLabels: List<String> = emptyList()
     private val seenNonEmptyLabels = LinkedHashSet<String>()
@@ -23,12 +25,15 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
         intervalMs: Long,
         maxMs: Long,
         pauseWhileClaiming: Boolean,
+        triggerOnPageChange: Boolean,
         buttonKeywords: List<String>,
         popupKeywords: List<String>
     ) {
         synchronized(lock) {
             configLines.clear()
             eventLines.clear()
+            initPageLineIndex = -1
+            initialAnchorCount = 0
             droppedLines = 0
             lastNonEmptyLabels = emptyList()
             seenNonEmptyLabels.clear()
@@ -37,9 +42,36 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
 
             configLines.add("=== T1 Debug Log ===")
             configLines.add("T1: ($t1X,$t1Y) box=[${box.left},${box.top}][${box.right},${box.bottom}]")
-            configLines.add("cfg: interval=${intervalMs}ms max=${maxMs}ms pauseWhileClaiming=$pauseWhileClaiming")
+            configLines.add(
+                "cfg: interval=${intervalMs}ms max=${maxMs}ms " +
+                    "pauseWhileClaiming=$pauseWhileClaiming triggerOnPageChange=$triggerOnPageChange"
+            )
             configLines.add("btnKw: ${buttonKeywords.joinToString(", ")}")
             configLines.add("popKw: ${if (popupKeywords.isEmpty()) "(none)" else popupKeywords.joinToString(", ")}")
+            if (triggerOnPageChange) {
+                initPageLineIndex = configLines.size
+                configLines.add("initPage: anchors=pending class=(none)")
+            }
+        }
+    }
+
+    fun setInitialPageSnapshot(anchorCount: Int, className: String?, sampleAnchors: List<String> = emptyList()) {
+        synchronized(lock) {
+            initialAnchorCount = anchorCount
+            val classLabel = className?.takeIf { it.isNotBlank() } ?: "(none)"
+            val samplePart = if (sampleAnchors.isEmpty()) {
+                ""
+            } else {
+                " sample=" + sampleAnchors.take(MAX_SAMPLE_ANCHORS).joinToString(", ") { "\"$it\"" }
+            }
+            val line = "initPage: anchors=$anchorCount class=$classLabel$samplePart"
+            if (initPageLineIndex in configLines.indices) {
+                configLines[initPageLineIndex] = line
+            } else {
+                initPageLineIndex = configLines.size
+                configLines.add(line)
+            }
+            finishedText = null
         }
     }
 
@@ -104,6 +136,12 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
         }
     }
 
+    fun getInitialAnchorCount(): Int {
+        synchronized(lock) {
+            return initialAnchorCount
+        }
+    }
+
     fun getExitSummary(): String? {
         synchronized(lock) {
             return lastExitSummary
@@ -164,6 +202,7 @@ class T1RunLogger(private val maxLines: Int = MAX_LINES) {
         const val MAX_LINES = 120
         private const val MAX_BOX_NODES_PER_LINE = 6
         private const val MAX_UNIQUE_LABELS = 16
+        private const val MAX_SAMPLE_ANCHORS = 5
         private const val MAX_FAIL_SNIPPET_CHARS = 24
     }
 }

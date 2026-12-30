@@ -90,6 +90,7 @@
     <string name="overlay_split_t1_interval_label">T1 int (ms)</string>
     <string name="overlay_split_t1_max_label">T1 max (ms)</string>
     <string name="overlay_split_t1_t2_on_timeout">T2 on timeout</string>
+    <string name="overlay_split_t1_trigger_on_page_change">Trigger on page change</string>
     <string name="overlay_split_t1_pause_while_claiming">Pause while claiming</string>
     <string name="overlay_split_t1_keywords_label">Button keywords (exact, T1 box)</string>
     <string name="overlay_split_t1_keywords_default">Pakai,Pakai Nanti,Diklaim,Sudah Diklaim,Terklaim</string>

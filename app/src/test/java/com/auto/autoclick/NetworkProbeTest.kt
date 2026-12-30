@@ -367,10 +367,17 @@ class NetworkProbeTest {
             box = ScreenBounds(565, 635, 1065, 875),
             intervalMs = 200L,
             maxMs = 5_000L,
-            pauseWhileClaiming = true,
+            pauseWhileClaiming = false,
+            triggerOnPageChange = true,
             buttonKeywords = listOf("Pakai", "Pakai Nanti"),
             popupKeywords = listOf("Berhasil Diklaim")
         )
+        logger.setInitialPageSnapshot(
+            anchorCount = 4,
+            className = "com.shopee.app.VoucherListActivity",
+            sampleAnchors = listOf("Gratis Ongkir", "Voucher Toko", "Cashback 50%", "S&K Berlaku")
+        )
+        assertEquals(4, logger.getInitialAnchorCount())
         assertEquals("box empty", logger.buildFailSnippet())
 
         for (i in 1..25) {
@@ -388,18 +395,79 @@ class NetworkProbeTest {
         )
         logger.recordBoxLabels(nodes)
         logger.logBox(2_650L, "final", nodes)
-        logger.finish(2_650L, "TIMEOUT (5000ms)")
+        logger.finish(2_650L, "T1:FAIL (TIMEOUT 5000ms)")
 
         val text = logger.getLogText()!!
         val lines = text.lines()
         assertTrue("Expected <= 15 lines, got ${lines.size}", lines.size <= 15)
         assertTrue(text.contains("T1: (815,755) box=[565,635][1065,875]"))
-        assertTrue(text.contains("pauseWhileClaiming=true"))
+        assertTrue(text.contains("pauseWhileClaiming=false"))
+        assertTrue(text.contains("triggerOnPageChange=true"))
+        assertTrue(text.contains("initPage: anchors=4 class=com.shopee.app.VoucherListActivity"))
         assertTrue(text.contains("earlier lines omitted"))
         assertTrue(text.contains("NOTIF \"Voucher Berhasil Diklaim\""))
-        assertTrue(text.contains("EXIT: TIMEOUT (5000ms)"))
+        assertTrue(text.contains("EXIT: T1:FAIL (TIMEOUT 5000ms)"))
         assertEquals("saw: \"Pakai Nanti\"", logger.buildFailSnippet())
         assertEquals(lines.size, logger.getLineCount())
-        assertEquals("TIMEOUT (5000ms)", logger.getExitSummary())
+        assertEquals("T1:FAIL (TIMEOUT 5000ms)", logger.getExitSummary())
+    }
+
+    @Test
+    fun pageChangeDetection_filtersDialogsAndEvaluatesContentSwap() {
+        assertTrue(NodeInspector.isIgnoredWindowClassName(null))
+        assertTrue(NodeInspector.isIgnoredWindowClassName("  "))
+        assertTrue(NodeInspector.isIgnoredWindowClassName("android.app.Dialog"))
+        assertTrue(NodeInspector.isIgnoredWindowClassName("com.shopee.ui.VoucherPopupWindow"))
+        assertTrue(NodeInspector.isIgnoredWindowClassName("android.widget.Toast"))
+        assertTrue(NodeInspector.isIgnoredWindowClassName("com.shopee.overlay.BannerOverlay"))
+        assertFalse(NodeInspector.isIgnoredWindowClassName("com.shopee.app.ui.voucher.VoucherActivity"))
+
+        assertFalse(NodeInspector.isPageClassChange(null, "com.shopee.app.NewActivity"))
+        assertFalse(NodeInspector.isPageClassChange("com.shopee.app.HomeActivity", "com.shopee.app.HomeActivity"))
+        assertFalse(NodeInspector.isPageClassChange("com.shopee.app.HomeActivity", "com.shopee.app.AlertDialog"))
+        assertTrue(NodeInspector.isPageClassChange("com.shopee.app.HomeActivity", "com.shopee.app.VoucherDetailActivity"))
+
+        val anchors4 = listOf("Gratis Ongkir", "Diskon 50%", "Minimum Belanja", "Berlaku Hari Ini")
+
+        // Too few initial anchors (< 3) never triggers PAGE_SWAP.
+        val tooFew = NodeInspector.evaluatePageSwap(
+            initialAnchors = listOf("Gratis Ongkir", "Diskon 50%"),
+            currentVisibleTexts = listOf("Voucher ini", "Pulsa")
+        )
+        assertFalse(tooFew.isSwap)
+
+        // Blank transition frame (0 remaining, 0 new) must NOT trigger.
+        val blankFrame = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors4,
+            currentVisibleTexts = emptyList()
+        )
+        assertFalse(blankFrame.isSwap)
+
+        // Loading spinners, "Nantikan..." reminder toasts, and short strings (< 4 chars) must NOT trigger.
+        val loadingAndReminder = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors4,
+            currentVisibleTexts = listOf("Sedang memuat...", "Nantikan promo jam 12", "OK", "Rp")
+        )
+        assertFalse(loadingAndReminder.isSwap)
+        assertTrue(loadingAndReminder.newTexts.isEmpty())
+
+        // Exactly 25% remaining (1/4) must NOT trigger (requires strictly < 25%).
+        val quarterRemaining = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors4,
+            currentVisibleTexts = listOf("gratis\nongkir", "Voucher ini", "Pulsa")
+        )
+        assertFalse(quarterRemaining.isSwap)
+        assertEquals(1, quarterRemaining.remainingCount)
+
+        // Strictly < 25% remaining (1/5 = 20%) and >= 2 valid new texts triggers PAGE_SWAP.
+        val anchors5 = anchors4 + "Cashback Koin"
+        val swapped = NodeInspector.evaluatePageSwap(
+            initialAnchors = anchors5,
+            currentVisibleTexts = listOf("gratis ongkir", "Voucher ini", "Pulsa", "Sedang memuat", "Nantikan besok")
+        )
+        assertTrue(swapped.isSwap)
+        assertEquals(1, swapped.remainingCount)
+        assertEquals(5, swapped.initialAnchorCount)
+        assertEquals(listOf("Voucher ini", "Pulsa"), swapped.newTexts)
     }
 }
