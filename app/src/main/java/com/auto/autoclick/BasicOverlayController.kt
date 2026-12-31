@@ -164,12 +164,6 @@ class BasicOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
     override fun getProbeMissingPinErrorRes(): Int = R.string.overlay_probe_no_pin
 
-    override fun getProbeApplyButtonTextRes(): Int = R.string.overlay_probe_apply_lead
-
-    override fun applyProbeResult(result: CheckoutProbeResult) {
-        applyLeadTimeMs(result.estLeadMs)
-    }
-
     override fun hasDedicatedProbePinTool(): Boolean = true
 
     override fun isDedicatedProbePinSet(): Boolean = markers.getState(TargetSlot.PROBE) == TargetState.LOCKED

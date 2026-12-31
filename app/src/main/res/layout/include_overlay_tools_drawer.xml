@@ -304,13 +304,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:background="@drawable/bg_input_field"
+            android:background="@drawable/bg_probe_table"
             android:fontFamily="monospace"
             android:fontFeatureSettings="tnum"
-            android:lineSpacingExtra="1dp"
-            android:padding="5dp"
+            android:lineSpacingExtra="1.5dp"
+            android:paddingStart="4dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="5dp"
             android:text="@string/overlay_probe_placeholder"
-            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textColor="#9AA3B2"
             android:textSize="9.5sp" />
 
         <com.google.android.material.button.MaterialButton
@@ -326,8 +329,9 @@
             android:minHeight="0dp"
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
-            android:text="@string/overlay_probe_apply_lead"
-            android:textSize="10sp" />
+            android:text="@string/overlay_probe_apply_fixed_delay"
+            android:textSize="10sp"
+            android:visibility="gone" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/probeApplyStatusText"

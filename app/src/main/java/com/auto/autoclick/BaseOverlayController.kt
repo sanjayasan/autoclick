@@ -9,6 +9,9 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -118,7 +121,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     @Volatile
     private var activeProbeTargetPackage: String? = null
     private val probeWakeupChannel = Channel<Unit>(capacity = Channel.CONFLATED)
-    private var baseTargetTime: LocalTime? = null
+    private val probeRunGeneration = AtomicInteger(0)
     private var isUpdatingTimeFieldsProgrammatically = false
     protected var isLoadingPrefs = false
         private set
@@ -288,7 +291,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         probeScheduledShortLabel = null
         isProbePollingActive = false
         activeProbeTargetPackage = null
-        baseTargetTime = null
         lastHelperRefreshSecond = Long.MIN_VALUE
 
         // Restore persisted target pins for this mode (locked & pass-through).
@@ -341,12 +343,12 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         syncJob = null
         probeJob?.cancel()
         probeJob = null
+        probeRunGeneration.incrementAndGet()
         isProbing = false
         isProbePollingActive = false
         activeProbeTargetPackage = null
         probeStage = ProbeStage.IDLE
         probeScheduledShortLabel = null
-        baseTargetTime = null
         restoreExpandedAfterPlacement = false
         pendingFocusClear?.let { host.mainHandler.removeCallbacks(it) }
         pendingFocusClear = null
@@ -452,8 +454,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     protected abstract fun resolveProbeCoordinates(): TargetCoordinates?
     protected abstract fun formatProbePinStatus(): String
     protected abstract fun getProbeMissingPinErrorRes(): Int
-    protected abstract fun getProbeApplyButtonTextRes(): Int
-    protected abstract fun applyProbeResult(result: CheckoutProbeResult)
+    protected open fun hasProbeApplyTool(): Boolean = false
+    protected open fun getProbeApplyButtonTextRes(): Int = 0
+    protected open fun applyProbeResult(result: CheckoutProbeResult) {}
     protected open fun hasDedicatedProbePinTool(): Boolean = false
     protected open fun isDedicatedProbePinSet(): Boolean = false
     protected open fun isDedicatedProbePinEditing(): Boolean = false
@@ -1163,9 +1166,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     }
 
     private fun onTargetTimeFieldChanged() {
-        if (!isUpdatingTimeFieldsProgrammatically) {
-            baseTargetTime = null
-        }
         if (!isLoadingPrefs) {
             persistTargetTimeFields()
         }
@@ -1212,23 +1212,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                 persistTargetTimeFields()
             }
         }
-    }
-
-    private fun setTargetTimeFields(time: LocalTime) {
-        val parts = ClickSchedule.toTargetTimeParts(time)
-        isUpdatingTimeFieldsProgrammatically = true
-        try {
-            targetHourInput?.setText(parts.hour)
-            targetMinuteInput?.setText(parts.minute)
-            targetSecondInput?.setText(parts.second)
-            targetMillisInput?.setText(parts.millis)
-        } finally {
-            isUpdatingTimeFieldsProgrammatically = false
-        }
-        if (!isLoadingPrefs) {
-            persistTargetTimeFields()
-        }
-        updateTargetTimeHelper(force = true)
     }
 
     private fun scheduleFocusCheck() {
@@ -1429,7 +1412,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         if (hasAnyInput) return
         val nowInternetMs = host.ntpClient.currentInternetTimeMs() ?: return
         val parts = ClickSchedule.suggestDefaultTargetTimeParts(nowInternetMs)
-        baseTargetTime = null
         isUpdatingTimeFieldsProgrammatically = true
         try {
             hour.setText(parts.hour)
@@ -1575,6 +1557,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
 
         probeJob?.cancel()
         probeJob = null
+        probeRunGeneration.incrementAndGet()
         isProbing = false
         isProbePollingActive = false
         activeProbeTargetPackage = null
@@ -1752,8 +1735,17 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             if (isProbing) R.string.overlay_probe_stop else R.string.overlay_probe_start
         )
         copyProbeLogButton?.isEnabled = !lastProbeLog.isNullOrEmpty()
-        applyProbeButton?.setText(getProbeApplyButtonTextRes())
-        applyProbeButton?.isEnabled = isIdle && !isProbing && lastProbeResult != null
+        val showApplyTool = hasProbeApplyTool()
+        applyProbeButton?.visibility = if (showApplyTool) View.VISIBLE else View.GONE
+        if (showApplyTool) {
+            val applyTextRes = getProbeApplyButtonTextRes()
+            if (applyTextRes != 0) {
+                applyProbeButton?.setText(applyTextRes)
+            }
+            applyProbeButton?.isEnabled = isIdle && !isProbing && lastProbeResult != null
+        } else {
+            probeApplyStatusText?.visibility = View.GONE
+        }
 
         val showT1Log = hasT1LogTool()
         t1LogSection?.visibility = if (showT1Log) View.VISIBLE else View.GONE
@@ -1896,6 +1888,97 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         probeJob?.cancel()
     }
 
+    private fun toProbeSpannable(content: ProbeTableContent): SpannableString {
+        val spannable = SpannableString(content.text)
+        for (span in content.spans) {
+            val color = when (span.tone) {
+                ProbeCellTone.DEFAULT -> COLOR_PROBE_TEXT
+                ProbeCellTone.MUTED -> COLOR_PROBE_MUTED
+                ProbeCellTone.SUMMARY -> COLOR_PROBE_SUMMARY
+                ProbeCellTone.OK_GREEN -> COLOR_PROBE_GREEN
+                ProbeCellTone.EARLY_AMBER -> COLOR_PROBE_AMBER
+                ProbeCellTone.ERROR_RED -> COLOR_PROBE_RED
+            }
+            spannable.setSpan(
+                ForegroundColorSpan(color),
+                span.start,
+                span.end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        return spannable
+    }
+
+    private fun renderProbeTable(
+        samples: List<CheckoutProbeSample>,
+        result: CheckoutProbeResult?,
+        offsetMs: Int,
+        requestedCount: Int,
+        zoneId: ZoneId,
+        footerMessage: String? = null,
+        footerIsError: Boolean = false
+    ) {
+        val readout = probeReadoutText ?: return
+        val content = CheckoutProbe.buildInlineTable(
+            samples = samples,
+            result = result,
+            offsetMs = offsetMs,
+            requestedCount = requestedCount,
+            zoneId = zoneId,
+            footerMessage = footerMessage,
+            footerIsError = footerIsError
+        )
+        readout.setTextColor(COLOR_PROBE_TEXT)
+        readout.text = toProbeSpannable(content)
+    }
+
+    private fun postLiveProbeTableUpdate(
+        probeToken: Int,
+        pinX: Int,
+        pinY: Int,
+        targetPkg: String?,
+        offsetMs: Int,
+        requestedCount: Int,
+        samplesSnapshot: List<CheckoutProbeSample>,
+        zoneId: ZoneId
+    ) {
+        val partialResult = if (targetPkg != null) {
+            CheckoutProbe.computeResult(
+                samples = samplesSnapshot,
+                targetPackage = targetPkg,
+                pinX = pinX,
+                pinY = pinY,
+                offsetMs = offsetMs,
+                requestedCount = requestedCount
+            )
+        } else {
+            null
+        }
+        val partialLog = CheckoutProbe.formatLog(
+            pinX = pinX,
+            pinY = pinY,
+            targetPackage = targetPkg,
+            offsetMs = offsetMs,
+            requestedCount = requestedCount,
+            samples = samplesSnapshot,
+            result = partialResult,
+            zoneId = zoneId
+        )
+        host.mainHandler.post {
+            if (probeRunGeneration.get() != probeToken || overlayView == null) return@post
+            lastProbeLog = partialLog
+            renderProbeTable(
+                samples = samplesSnapshot,
+                result = partialResult,
+                offsetMs = offsetMs,
+                requestedCount = requestedCount,
+                zoneId = zoneId
+            )
+            copyProbeLogButton?.isEnabled = true
+            requestClampToScreen()
+        }
+    }
+
     private fun triggerUiCheckoutProbe() {
         if (isProbing || runPhase != RunPhase.IDLE) return
 
@@ -1903,7 +1986,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         if (probeCoords == null) {
             probeReadoutText?.let { readout ->
                 readout.setText(getProbeMissingPinErrorRes())
-                readout.setTextColor(errorColor(readout))
+                readout.setTextColor(COLOR_PROBE_RED)
             }
             requestClampToScreen()
             return
@@ -1913,7 +1996,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         if (initialNowSntpMs == null) {
             probeReadoutText?.let { readout ->
                 readout.setText(R.string.overlay_probe_sync_required)
-                readout.setTextColor(errorColor(readout))
+                readout.setTextColor(COLOR_PROBE_RED)
             }
             requestClampToScreen()
             return
@@ -1928,7 +2011,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         if (offsetMs == null) {
             probeReadoutText?.let { readout ->
                 readout.setText(R.string.overlay_probe_invalid_offset)
-                readout.setTextColor(errorColor(readout))
+                readout.setTextColor(COLOR_PROBE_RED)
             }
             requestClampToScreen()
             return
@@ -1943,7 +2026,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         if (requestedCount == null) {
             probeReadoutText?.let { readout ->
                 readout.setText(R.string.overlay_probe_invalid_runs)
-                readout.setTextColor(errorColor(readout))
+                readout.setTextColor(COLOR_PROBE_RED)
             }
             requestClampToScreen()
             return
@@ -1961,6 +2044,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         val zoneId = ZoneId.systemDefault()
         val firstScheduledSntpMs = CheckoutProbe.computeNextScheduledSntpMs(initialNowSntpMs, offsetMs)
         val firstShortLabel = CheckoutProbe.formatShortSecond(firstScheduledSntpMs, zoneId)
+        val probeToken = probeRunGeneration.incrementAndGet()
 
         isProbing = true
         probeStage = ProbeStage.WAITING_SCHEDULE
@@ -1972,9 +2056,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         probeApplyStatusText?.visibility = View.GONE
         probeReadoutText?.let { readout ->
             readout.text = getString(R.string.overlay_probe_running, 1, requestedCount)
-            readout.setTextColor(
-                MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurfaceVariant)
-            )
+            readout.setTextColor(COLOR_PROBE_MUTED)
         }
 
         setCollapsed(true)
@@ -2143,6 +2225,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                                 abortReason = "tap dispatch failed"
                             )
                         )
+                        postLiveProbeTableUpdate(
+                            probeToken = probeToken,
+                            pinX = pinX,
+                            pinY = pinY,
+                            targetPkg = lastTargetPackage,
+                            offsetMs = offsetMs,
+                            requestedCount = requestedCount,
+                            samplesSnapshot = samples.toList(),
+                            zoneId = zoneId
+                        )
                         abortMessage = getString(R.string.overlay_probe_tap_failed, sampleIdx, requestedCount)
                         break
                     }
@@ -2209,6 +2301,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                                 abortReason = "tShell timeout (${CheckoutProbe.SAMPLE_TIMEOUT_MS}ms)"
                             )
                         )
+                        postLiveProbeTableUpdate(
+                            probeToken = probeToken,
+                            pinX = pinX,
+                            pinY = pinY,
+                            targetPkg = lastTargetPackage,
+                            offsetMs = offsetMs,
+                            requestedCount = requestedCount,
+                            samplesSnapshot = samples.toList(),
+                            zoneId = zoneId
+                        )
                         abortMessage = getString(R.string.overlay_probe_shell_timeout, sampleIdx, requestedCount)
                         isProbePollingActive = false
                         break
@@ -2264,6 +2366,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                             abortReason = reason
                         )
                     )
+                    postLiveProbeTableUpdate(
+                        probeToken = probeToken,
+                        pinX = pinX,
+                        pinY = pinY,
+                        targetPkg = lastTargetPackage,
+                        offsetMs = offsetMs,
+                        requestedCount = requestedCount,
+                        samplesSnapshot = samples.toList(),
+                        zoneId = zoneId
+                    )
 
                     if (sampleIdx < requestedCount) {
                         delay(CheckoutProbe.SETTLE_AFTER_BACK_MS)
@@ -2302,6 +2414,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                 )
 
                 host.mainHandler.post {
+                    if (probeRunGeneration.get() != probeToken) return@post
                     isProbing = false
                     probeJob = null
                     probeStage = ProbeStage.IDLE
@@ -2311,42 +2424,48 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
 
                     if (overlayView == null) return@post
 
-                    probeReadoutText?.let { readout ->
-                        when {
-                            result != null -> {
-                                val summary = result.formatSummary()
-                                readout.text = if (finalAbortMsg != null) {
-                                    "$summary\n$finalAbortMsg"
-                                } else {
-                                    summary
+                    if (finalSamples.isNotEmpty()) {
+                        val footerMsg = when {
+                            finalAbortMsg != null -> finalAbortMsg
+                            wasCancelled && result == null -> getString(
+                                R.string.overlay_probe_stopped,
+                                finalSamples.count { it.isSuccess },
+                                requestedCount
+                            )
+                            result == null -> getString(R.string.overlay_probe_price_timeout)
+                            else -> null
+                        }
+                        val footerIsError = finalAbortMsg != null || (result == null && !wasCancelled)
+                        renderProbeTable(
+                            samples = finalSamples,
+                            result = result,
+                            offsetMs = offsetMs,
+                            requestedCount = requestedCount,
+                            zoneId = zoneId,
+                            footerMessage = footerMsg,
+                            footerIsError = footerIsError
+                        )
+                    } else {
+                        probeReadoutText?.let { readout ->
+                            when {
+                                finalAbortMsg != null -> {
+                                    readout.text = finalAbortMsg
+                                    readout.setTextColor(COLOR_PROBE_RED)
                                 }
-                                readout.setTextColor(
-                                    MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurface)
-                                )
-                            }
 
-                            finalAbortMsg != null -> {
-                                readout.text = finalAbortMsg
-                                readout.setTextColor(errorColor(readout))
-                            }
-
-                            wasCancelled -> {
-                                readout.text = getString(
-                                    R.string.overlay_probe_stopped,
-                                    finalSamples.count { it.isSuccess },
-                                    requestedCount
-                                )
-                                readout.setTextColor(
-                                    MaterialColors.getColor(
-                                        readout,
-                                        com.google.android.material.R.attr.colorOnSurfaceVariant
+                                wasCancelled -> {
+                                    readout.text = getString(
+                                        R.string.overlay_probe_stopped,
+                                        0,
+                                        requestedCount
                                     )
-                                )
-                            }
+                                    readout.setTextColor(COLOR_PROBE_MUTED)
+                                }
 
-                            else -> {
-                                readout.setText(R.string.overlay_probe_price_timeout)
-                                readout.setTextColor(errorColor(readout))
+                                else -> {
+                                    readout.setText(R.string.overlay_probe_price_timeout)
+                                    readout.setTextColor(COLOR_PROBE_RED)
+                                }
                             }
                         }
                     }
@@ -2368,31 +2487,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         statusView.setTextColor(if (isError) errorColor(statusView) else COLOR_GREEN)
         statusView.visibility = View.VISIBLE
         requestClampToScreen()
-    }
-
-    protected fun applyLeadTimeMs(leadMs: Long) {
-        if (runPhase != RunPhase.IDLE) return
-
-        val baseTime = baseTargetTime ?: parseTargetTimeFromFields()
-        if (baseTime == null) {
-            showProbeApplyStatus(getString(R.string.overlay_probe_apply_invalid_time), isError = true)
-            return
-        }
-
-        // Preserve unadjusted base target time so tapping Apply Lead never double-subtracts.
-        baseTargetTime = baseTime
-        val adjusted = ClickSchedule.subtractLeadTime(baseTime, leadMs)
-        setTargetTimeFields(adjusted)
-
-        showProbeApplyStatus(
-            getString(
-                R.string.overlay_probe_applied,
-                leadMs,
-                ClickSchedule.formatLocalTime(baseTime),
-                ClickSchedule.formatLocalTime(adjusted)
-            ),
-            isError = false
-        )
     }
 
     companion object {
@@ -2418,5 +2512,12 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         internal val COLOR_GREEN = Color.rgb(46, 125, 50)
         internal val COLOR_AMBER = Color.rgb(217, 119, 6)
         internal val COLOR_CYAN = Color.rgb(0, 151, 167)
+
+        private val COLOR_PROBE_TEXT = Color.rgb(230, 232, 236)
+        private val COLOR_PROBE_MUTED = Color.rgb(154, 163, 178)
+        private val COLOR_PROBE_SUMMARY = Color.rgb(240, 242, 245)
+        private val COLOR_PROBE_GREEN = Color.rgb(129, 199, 132)
+        private val COLOR_PROBE_AMBER = Color.rgb(255, 183, 77)
+        private val COLOR_PROBE_RED = Color.rgb(239, 83, 80)
     }
 }

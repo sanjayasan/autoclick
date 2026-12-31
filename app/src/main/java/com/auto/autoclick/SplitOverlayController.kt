@@ -599,6 +599,8 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
     override fun getProbeMissingPinErrorRes(): Int = R.string.overlay_probe_no_pin_t2
 
+    override fun hasProbeApplyTool(): Boolean = true
+
     override fun getProbeApplyButtonTextRes(): Int = R.string.overlay_probe_apply_fixed_delay
 
     override fun applyProbeResult(result: CheckoutProbeResult) {

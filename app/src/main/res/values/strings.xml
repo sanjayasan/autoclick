@@ -208,7 +208,6 @@
     <string name="overlay_probe_start">Start</string>
     <string name="overlay_probe_stop">Stop</string>
     <string name="overlay_probe_copy_log">Copy Probe Log</string>
-    <string name="overlay_probe_apply_lead">Apply Lead</string>
     <string name="overlay_probe_apply_fixed_delay">Apply Fixed Delay</string>
     <string name="overlay_probe_placeholder">Sync time, then tap Start to measure checkout load.</string>
     <string name="overlay_probe_running">Probing run %1$d/%2$d&#8230;</string>
@@ -223,8 +222,6 @@
     <string name="overlay_probe_price_timeout">No sample got a non-zero price within 5000ms.</string>
     <string name="overlay_probe_tap_failed">Aborted: tap dispatch failed (%1$d/%2$d).</string>
     <string name="overlay_probe_stopped">Probe stopped (%1$d/%2$d ok).</string>
-    <string name="overlay_probe_apply_invalid_time">Enter a valid start time before applying lead.</string>
-    <string name="overlay_probe_applied">Lead -%1$d ms (%2$s &#8594; %3$s)</string>
     <string name="overlay_probe_applied_fixed_delay">Fixed Delay set: %1$d ms (%2$d + %3$d + 100)</string>
     <string name="overlay_t1_log_title">T1 Debug Log</string>
     <string name="overlay_t1_log_copy">Copy T1 Log</string>

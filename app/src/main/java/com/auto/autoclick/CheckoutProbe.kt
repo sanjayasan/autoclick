@@ -74,6 +74,26 @@ data class CheckoutProbeSample(
             priceRp > 0L
 }
 
+enum class ProbeCellTone {
+    DEFAULT,
+    MUTED,
+    SUMMARY,
+    OK_GREEN,
+    EARLY_AMBER,
+    ERROR_RED
+}
+
+data class ProbeTableSpan(
+    val start: Int,
+    val end: Int,
+    val tone: ProbeCellTone
+)
+
+data class ProbeTableContent(
+    val text: String,
+    val spans: List<ProbeTableSpan>
+)
+
 data class CheckoutProbeResult(
     val samples: List<CheckoutProbeSample>,
     val targetPackage: String,
@@ -88,7 +108,6 @@ data class CheckoutProbeResult(
     val minTotalMs: Long,
     val maxTotalMs: Long,
     val jitterMs: Long,
-    val estLeadMs: Long,
     val recommendedFixedDelayMs: Long,
     val priceRp: Long,
     val firstSampleTotalMs: Long?,
@@ -98,7 +117,7 @@ data class CheckoutProbeResult(
     fun formatSummary(): String {
         val jitterPart = if (successfulCount >= 2) " (±${jitterMs}ms)" else ""
         val line1 = "Shell: ${medianShellMs}ms | API: ${medianApiMs}ms | Total: ${medianTotalMs}ms$jitterPart"
-        val line2 = "Est. Lead: ${estLeadMs}ms | Price: ${NodeInspector.formatRupiah(priceRp)}"
+        val line2 = "Price: ${NodeInspector.formatRupiah(priceRp)}"
         return if (firstSampleSlow && firstSampleTotalMs != null && warmMedianTotalMs != null) {
             "$line1\n$line2\nNote: #1 slower (${firstSampleTotalMs}ms vs ${warmMedianTotalMs}ms warm)"
         } else {
@@ -130,7 +149,7 @@ object CheckoutProbe {
     const val BACK_DISAPPEAR_TIMEOUT_MS = 3_000L
     const val SETTLE_AFTER_BACK_MS = 900L
     const val FIXED_DELAY_BUFFER_MS = 100L
-    const val API_LEAD_WEIGHT = 0.40
+    const val TABLE_HEADER = "#  Clk     Rp0     Price   ΔRp0"
 
     private const val COLD_SAMPLE_MIN_DELTA_MS = 100L
     private const val COLD_SAMPLE_ABS_DELTA_MS = 200L
@@ -184,6 +203,22 @@ object CheckoutProbe {
         return ":${full.substring(6)}"
     }
 
+    fun formatSecondMillis(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String {
+        val full = ClickSchedule.formatClockTime(epochMs, zoneId)
+        return full.substring(6)
+    }
+
+    fun isShellEarly(sample: CheckoutProbeSample, offsetMs: Int): Boolean {
+        if (clampOffsetMs(offsetMs) <= 0) return false
+        val shellSntp = sample.tShellSntpMs ?: return false
+        return shellSntp < sample.boundarySntpMs
+    }
+
+    fun formatCompactSummaryLine(result: CheckoutProbeResult): String {
+        val jitterPart = if (result.successfulCount >= 2) " ±${result.jitterMs}ms" else ""
+        return "Med Rp0:${result.medianShellMs} API:${result.medianApiMs}$jitterPart ${NodeInspector.formatRupiah(result.priceRp)}"
+    }
+
     fun formatSignedMs(deltaMs: Long): String {
         return if (deltaMs >= 0L) "+${deltaMs}ms" else "${deltaMs}ms"
     }
@@ -222,13 +257,98 @@ object CheckoutProbe {
         }
     }
 
-    fun computeEstLeadMs(medianShellMs: Long, medianApiMs: Long): Long {
-        return medianShellMs.coerceAtLeast(0L) +
-            (medianApiMs.coerceAtLeast(0L) * API_LEAD_WEIGHT).toLong()
-    }
-
     fun computeRecommendedFixedDelayMs(medianTotalMs: Long, jitterMs: Long): Long {
         return medianTotalMs.coerceAtLeast(0L) + jitterMs.coerceAtLeast(0L) + FIXED_DELAY_BUFFER_MS
+    }
+
+    fun buildInlineTable(
+        samples: List<CheckoutProbeSample>,
+        result: CheckoutProbeResult?,
+        offsetMs: Int,
+        requestedCount: Int? = null,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        footerMessage: String? = null,
+        footerIsError: Boolean = false
+    ): ProbeTableContent {
+        val clampedOffset = clampOffsetMs(offsetMs)
+        val sb = StringBuilder()
+        val spans = mutableListOf<ProbeTableSpan>()
+
+        fun appendStyled(text: String, tone: ProbeCellTone? = null) {
+            val start = sb.length
+            sb.append(text)
+            if (tone != null) {
+                spans.add(ProbeTableSpan(start, sb.length, tone))
+            }
+        }
+
+        // Top summary line
+        if (result != null) {
+            appendStyled(formatCompactSummaryLine(result), ProbeCellTone.SUMMARY)
+        } else {
+            val okCount = samples.count { it.isSuccess }
+            val totalCount = requestedCount ?: samples.size
+            appendStyled("Med Rp0:-- API:-- ($okCount/$totalCount ok)", ProbeCellTone.MUTED)
+        }
+
+        // Header row
+        sb.append('\n')
+        appendStyled(TABLE_HEADER, ProbeCellTone.MUTED)
+
+        // One compact line per completed run
+        for (sample in samples) {
+            sb.append('\n')
+            val idxCol = sample.index.toString().padEnd(3)
+            val clkStr = formatSecondMillis(sample.tClickSntpMs, zoneId)
+
+            val shellSntp = sample.tShellSntpMs
+            if (sample.tShellElapsedMs == null || shellSntp == null) {
+                val statusLabel = if (sample.abortReason?.startsWith("tShell timeout") == true) {
+                    "TIMEOUT"
+                } else {
+                    "FAIL"
+                }
+                appendStyled("$idxCol$clkStr  $statusLabel", ProbeCellTone.ERROR_RED)
+                continue
+            }
+
+            sb.append(idxCol)
+            sb.append(clkStr)
+            sb.append("  ")
+
+            val rp0Str = formatSecondMillis(shellSntp, zoneId)
+            val isEarly = isShellEarly(sample, clampedOffset)
+            val rp0Tone = when {
+                clampedOffset <= 0 -> null
+                isEarly -> ProbeCellTone.EARLY_AMBER
+                else -> ProbeCellTone.OK_GREEN
+            }
+            val rp0Cell = if (isEarly) "$rp0Str!" else rp0Str
+            appendStyled(rp0Cell, rp0Tone)
+            sb.append(if (isEarly) " " else "  ")
+
+            val priceSntp = sample.tPriceSntpMs
+            if (priceSntp != null) {
+                sb.append(formatSecondMillis(priceSntp, zoneId))
+                sb.append("  ")
+            } else {
+                appendStyled("TIMEOUT", ProbeCellTone.ERROR_RED)
+                sb.append(' ')
+            }
+
+            val deltaText = sample.shellMs?.toString() ?: "-"
+            sb.append(deltaText)
+        }
+
+        if (!footerMessage.isNullOrBlank()) {
+            sb.append('\n')
+            appendStyled(
+                footerMessage,
+                if (footerIsError) ProbeCellTone.ERROR_RED else ProbeCellTone.MUTED
+            )
+        }
+
+        return ProbeTableContent(text = sb.toString(), spans = spans)
     }
 
     fun computeResult(
@@ -256,7 +376,6 @@ object CheckoutProbe {
         } else {
             0L
         }
-        val estLeadMs = computeEstLeadMs(medianShellMs, medianApiMs)
         val recommendedFixedDelayMs = computeRecommendedFixedDelayMs(medianTotalMs, jitterMs)
         val priceRp = successful.last().priceRp ?: 0L
 
@@ -288,7 +407,6 @@ object CheckoutProbe {
             minTotalMs = minTotalMs,
             maxTotalMs = maxTotalMs,
             jitterMs = jitterMs,
-            estLeadMs = estLeadMs,
             recommendedFixedDelayMs = recommendedFixedDelayMs,
             priceRp = priceRp,
             firstSampleTotalMs = firstTotal,
@@ -373,7 +491,6 @@ object CheckoutProbe {
                 appendLine("Median API: ${result.medianApiMs}ms")
                 appendLine("Median Total: ${result.medianTotalMs}ms")
                 appendLine("Jitter: ${result.jitterMs}ms")
-                appendLine("Est. Lead: ${result.estLeadMs}ms")
                 appendLine("Fixed Delay: ${result.recommendedFixedDelayMs}ms")
                 append("Price: ${NodeInspector.formatRupiah(result.priceRp)}")
                 if (result.firstSampleSlow && result.firstSampleTotalMs != null && result.warmMedianTotalMs != null) {

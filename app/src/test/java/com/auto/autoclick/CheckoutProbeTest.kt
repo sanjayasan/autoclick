@@ -185,15 +185,14 @@ class CheckoutProbeTest {
         assertEquals(638L, result.medianTotalMs)
         // min=439, max=800 -> jitter=(800-439)/2=180
         assertEquals(180L, result.jitterMs)
-        // estLead = 310 + (328 * 0.40).toLong() = 310 + 131 = 441
-        assertEquals(441L, result.estLeadMs)
         // fixedDelay = 638 + 180 + 100 = 918
         assertEquals(918L, result.recommendedFixedDelayMs)
         assertEquals(55_000L, result.priceRp)
 
         val summary = result.formatSummary()
         assertTrue(summary.contains("Shell: 310ms | API: 328ms | Total: 638ms (±180ms)"))
-        assertTrue(summary.contains("Est. Lead: 441ms | Price: Rp55.000"))
+        assertTrue(summary.contains("Price: Rp55.000"))
+        assertFalse(summary.contains("Est. Lead"))
 
         val log = CheckoutProbe.formatLog(540, 1800, "com.shopee.lite.id", 500, 3, samples, result, utc)
         assertTrue(log.contains("offset=500ms · 3/3 ok"))
@@ -212,7 +211,86 @@ class CheckoutProbeTest {
         assertTrue(log.contains("Median API: 328ms"))
         assertTrue(log.contains("Median Total: 638ms"))
         assertTrue(log.contains("Jitter: 180ms"))
-        assertTrue(log.contains("Est. Lead: 441ms"))
+        assertFalse(log.contains("Est. Lead"))
+    }
+
+    @Test
+    fun buildInlineTable_formatsCompactRowsAndColorSpans() {
+        val samples = listOf(
+            // On-time/after whole second (:05.000): shell :05.117 -> green
+            CheckoutProbeSample(
+                index = 1,
+                targetPackage = "com.shopee.lite.id",
+                scheduledSntpMs = utcMs(11, 11, 4, 500),
+                tClickSntpMs = utcMs(11, 11, 4, 500),
+                tClickElapsedMs = 1_000L,
+                tShellElapsedMs = 1_617L,
+                initialPriceState = InitialPriceState.RP0,
+                tPriceElapsedMs = 2_169L,
+                priceRp = 19_000L,
+                backPressed = true
+            ),
+            // Early before next whole second (:08.000): shell :07.950 -> amber + "!"
+            CheckoutProbeSample(
+                index = 2,
+                targetPackage = "com.shopee.lite.id",
+                scheduledSntpMs = utcMs(11, 11, 7, 500),
+                tClickSntpMs = utcMs(11, 11, 7, 500),
+                tClickElapsedMs = 3_000L,
+                tShellElapsedMs = 3_450L,
+                initialPriceState = InitialPriceState.RP0,
+                tPriceElapsedMs = 3_920L,
+                priceRp = 19_000L,
+                backPressed = true
+            ),
+            // tShell timeout -> red "<#>  <ss.SSS>  TIMEOUT"
+            CheckoutProbeSample(
+                index = 3,
+                targetPackage = "com.shopee.lite.id",
+                scheduledSntpMs = utcMs(11, 11, 10, 500),
+                tClickSntpMs = utcMs(11, 11, 10, 502),
+                tClickElapsedMs = 5_000L,
+                tShellElapsedMs = null,
+                initialPriceState = null,
+                tPriceElapsedMs = null,
+                priceRp = null,
+                backPressed = false,
+                abortReason = "tShell timeout (5000ms)"
+            )
+        )
+        val result = CheckoutProbe.computeResult(samples, "com.shopee.lite.id", 540, 1800, 500, 3)!!
+        val table = CheckoutProbe.buildInlineTable(samples, result, offsetMs = 500, requestedCount = 3, zoneId = utc)
+        val lines = table.text.lines()
+
+        assertEquals("Med Rp0:533 API:511 ±124ms Rp19.000", lines[0])
+        assertEquals("#  Clk     Rp0     Price   ΔRp0", lines[1])
+        assertEquals("1  04.500  05.117  05.669  617", lines[2])
+        assertEquals("2  07.500  07.950! 08.420  450", lines[3])
+        assertEquals("3  10.502  TIMEOUT", lines[4])
+
+        assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "05.117" && it.tone == ProbeCellTone.OK_GREEN })
+        assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "07.950!" && it.tone == ProbeCellTone.EARLY_AMBER })
+        assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "3  10.502  TIMEOUT" && it.tone == ProbeCellTone.ERROR_RED })
+
+        // offsetMs == 0: no early "!" and no green/amber tint on Rp0
+        val zeroSamples = listOf(
+            CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 5, 0), utcMs(11, 11, 5, 0), 1_000L, 1_300L, InitialPriceState.RP0, 1_500L, 19_000L, true)
+        )
+        val zeroResult = CheckoutProbe.computeResult(zeroSamples, "com.shopee.id", 100, 200, 0, 1)!!
+        val zeroTable = CheckoutProbe.buildInlineTable(zeroSamples, zeroResult, offsetMs = 0, requestedCount = 1, zoneId = utc)
+        assertEquals("Med Rp0:300 API:200 Rp19.000", zeroTable.text.lines()[0])
+        assertEquals("1  05.000  05.300  05.500  300", zeroTable.text.lines()[2])
+        assertFalse(zeroTable.spans.any { it.tone == ProbeCellTone.EARLY_AMBER || it.tone == ProbeCellTone.OK_GREEN })
+
+        // tPrice timeout (shell present, price null): TIMEOUT cell tinted red
+        val priceTimeoutSamples = listOf(
+            CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 5, 500), utcMs(11, 11, 5, 500), 1_000L, 1_600L, InitialPriceState.MEMUAT, null, null, true, "tPrice timeout (5000ms)")
+        )
+        val ptTable = CheckoutProbe.buildInlineTable(priceTimeoutSamples, null, offsetMs = 500, requestedCount = 1, zoneId = utc)
+        assertEquals("Med Rp0:-- API:-- (0/1 ok)", ptTable.text.lines()[0])
+        assertEquals("1  05.500  06.100  TIMEOUT 600", ptTable.text.lines()[2])
+        assertTrue(ptTable.spans.any { tableText -> tableText.tone == ProbeCellTone.ERROR_RED && ptTable.text.substring(tableText.start, tableText.end) == "TIMEOUT" })
+        assertTrue(ptTable.spans.any { tableText -> tableText.tone == ProbeCellTone.OK_GREEN && ptTable.text.substring(tableText.start, tableText.end) == "06.100" })
     }
 
     @Test
@@ -232,7 +310,6 @@ class CheckoutProbeTest {
         val singleResult = CheckoutProbe.computeResult(single, "com.shopee.id", 100, 200, 0, 1)!!
         assertEquals(0L, singleResult.medianApiMs)
         assertEquals(0L, singleResult.jitterMs)
-        assertEquals(300L, singleResult.estLeadMs)
         assertEquals(400L, singleResult.recommendedFixedDelayMs)
         assertFalse(singleResult.formatSummary().contains("±"))
     }
