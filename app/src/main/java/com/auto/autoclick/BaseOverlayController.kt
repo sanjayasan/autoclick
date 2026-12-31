@@ -27,7 +27,6 @@ import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
-import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textview.MaterialTextView
 import java.time.LocalTime
@@ -107,11 +106,13 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private var lastInspectorReadout: String? = null
     private var lastProbeResult: CheckoutProbeResult? = null
     private var lastProbeLog: String? = null
-    private var probeSampleCount: Int = CheckoutProbe.DEFAULT_SAMPLE_COUNT
+    private var probeOffsetMs: Int = CheckoutProbe.DEFAULT_OFFSET_MS
+    private var probeRuns: Int = CheckoutProbe.DEFAULT_RUNS
     private var isProbing = false
     private var probeStage = ProbeStage.IDLE
     private var probeSampleIndex = 0
-    private var probeSampleTotal = CheckoutProbe.DEFAULT_SAMPLE_COUNT
+    private var probeSampleTotal = CheckoutProbe.DEFAULT_RUNS
+    private var probeScheduledShortLabel: String? = null
     @Volatile
     private var isProbePollingActive = false
     @Volatile
@@ -173,9 +174,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private var copyInspectorButton: MaterialButton? = null
     private var inspectorScrollView: ScrollView? = null
     private var inspectorReadoutText: MaterialTextView? = null
-    private var probeSampleToggle: MaterialButtonToggleGroup? = null
-    private var probeSample1xButton: MaterialButton? = null
-    private var probeSample3xButton: MaterialButton? = null
+    private var probeOffsetInput: EditText? = null
+    private var probeRunsInput: EditText? = null
     private var probePinText: MaterialTextView? = null
     private var probeClearPinButton: MaterialButton? = null
     private var probeSetPinButton: MaterialButton? = null
@@ -284,7 +284,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         isProbing = false
         probeStage = ProbeStage.IDLE
         probeSampleIndex = 0
-        probeSampleTotal = probeSampleCount
+        probeSampleTotal = probeRuns
+        probeScheduledShortLabel = null
         isProbePollingActive = false
         activeProbeTargetPackage = null
         baseTargetTime = null
@@ -344,6 +345,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         isProbePollingActive = false
         activeProbeTargetPackage = null
         probeStage = ProbeStage.IDLE
+        probeScheduledShortLabel = null
         baseTargetTime = null
         restoreExpandedAfterPlacement = false
         pendingFocusClear?.let { host.mainHandler.removeCallbacks(it) }
@@ -581,6 +583,14 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             )
 
             isProbing -> when (probeStage) {
+                ProbeStage.WAITING_SCHEDULE, ProbeStage.WAIT_SHELL -> PillState(
+                    dotColor = COLOR_AMBER,
+                    labelText = probeScheduledShortLabel?.let {
+                        getString(R.string.overlay_pill_probe_sched, probeSampleIndex, probeSampleTotal, it)
+                    } ?: getString(R.string.overlay_pill_probe_wait, probeSampleIndex, probeSampleTotal),
+                    labelColor = COLOR_AMBER
+                )
+
                 ProbeStage.WAIT_PRICE -> PillState(
                     dotColor = COLOR_CYAN,
                     labelText = getString(R.string.overlay_pill_probe_shell, probeSampleIndex, probeSampleTotal),
@@ -847,9 +857,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         copyInspectorButton = root.findViewById(R.id.copyInspectorButton)
         inspectorScrollView = root.findViewById(R.id.inspectorScrollView)
         inspectorReadoutText = root.findViewById(R.id.inspectorReadoutText)
-        probeSampleToggle = root.findViewById(R.id.probeSampleToggle)
-        probeSample1xButton = root.findViewById(R.id.probeSample1xButton)
-        probeSample3xButton = root.findViewById(R.id.probeSample3xButton)
+        probeOffsetInput = root.findViewById(R.id.probeOffsetInput)
+        probeRunsInput = root.findViewById(R.id.probeRunsInput)
         probePinText = root.findViewById(R.id.probePinText)
         probeClearPinButton = root.findViewById(R.id.probeClearPinButton)
         probeSetPinButton = root.findViewById(R.id.probeSetPinButton)
@@ -898,9 +907,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         copyInspectorButton = null
         inspectorScrollView = null
         inspectorReadoutText = null
-        probeSampleToggle = null
-        probeSample1xButton = null
-        probeSample3xButton = null
+        probeOffsetInput = null
+        probeRunsInput = null
         probePinText = null
         probeClearPinButton = null
         probeSetPinButton = null
@@ -918,9 +926,17 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     }
 
     private fun loadSharedSettings() {
-        val savedSampleCount = commonPrefs.getInt(KEY_PROBE_SAMPLE_COUNT, CheckoutProbe.DEFAULT_SAMPLE_COUNT)
-        probeSampleCount = CheckoutProbe.normalizeSampleCount(savedSampleCount)
-        applyProbeSampleToggleUi()
+        val savedOffset = commonPrefs.getInt(KEY_PROBE_OFFSET_MS, CheckoutProbe.DEFAULT_OFFSET_MS)
+        probeOffsetMs = CheckoutProbe.clampOffsetMs(savedOffset)
+
+        val savedRuns = if (commonPrefs.contains(KEY_PROBE_RUNS)) {
+            commonPrefs.getInt(KEY_PROBE_RUNS, CheckoutProbe.DEFAULT_RUNS)
+        } else {
+            commonPrefs.getInt(KEY_PROBE_SAMPLE_COUNT, CheckoutProbe.DEFAULT_RUNS)
+        }
+        probeRuns = CheckoutProbe.clampRuns(savedRuns)
+        probeOffsetInput?.setText(probeOffsetMs.toString())
+        probeRunsInput?.setText(probeRuns.toString())
 
         val savedHour = modePrefs.getString(KEY_TARGET_HOUR, null)
         val savedMinute = modePrefs.getString(KEY_TARGET_MINUTE, null)
@@ -1060,18 +1076,23 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             copyInspectorReadout()
         }
 
-        probeSampleToggle?.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked) return@addOnButtonCheckedListener
-            val selected = if (checkedId == R.id.probeSample1xButton) {
-                CheckoutProbe.ALT_SAMPLE_COUNT
-            } else {
-                CheckoutProbe.DEFAULT_SAMPLE_COUNT
+        probeOffsetInput?.let { input ->
+            installInputFocusHandling(input, nextInput = probeRunsInput)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val value = CheckoutProbe.parseOffsetMs(editable?.toString().orEmpty()) ?: return@doAfterTextChanged
+                probeOffsetMs = value
+                commonPrefs.edit().putInt(KEY_PROBE_OFFSET_MS, value).apply()
             }
-            if (selected != probeSampleCount) {
-                probeSampleCount = selected
-                if (!isLoadingPrefs) {
-                    commonPrefs.edit().putInt(KEY_PROBE_SAMPLE_COUNT, selected).apply()
-                }
+        }
+
+        probeRunsInput?.let { input ->
+            installInputFocusHandling(input, nextInput = null)
+            input.doAfterTextChanged { editable ->
+                if (isLoadingPrefs) return@doAfterTextChanged
+                val value = CheckoutProbe.parseRuns(editable?.toString().orEmpty()) ?: return@doAfterTextChanged
+                probeRuns = value
+                commonPrefs.edit().putInt(KEY_PROBE_RUNS, value).apply()
             }
         }
 
@@ -1156,6 +1177,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         addNotNull(targetMinuteInput)
         addNotNull(targetSecondInput)
         addNotNull(targetMillisInput)
+        addNotNull(probeOffsetInput)
+        addNotNull(probeRunsInput)
         addAll(modeInputs())
     }
 
@@ -1556,6 +1579,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         isProbePollingActive = false
         activeProbeTargetPackage = null
         probeStage = ProbeStage.IDLE
+        probeScheduledShortLabel = null
         restoreExpandedAfterPlacement = false
         markers.resetPendingRestore()
         markers.setAllRunning(true)
@@ -1702,27 +1726,13 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         }
     }
 
-    private fun applyProbeSampleToggleUi() {
-        val checkedId = if (probeSampleCount == CheckoutProbe.ALT_SAMPLE_COUNT) {
-            R.id.probeSample1xButton
-        } else {
-            R.id.probeSample3xButton
-        }
-        probeSampleToggle?.let { toggle ->
-            if (toggle.checkedButtonId != checkedId) {
-                toggle.check(checkedId)
-            }
-        }
-    }
-
     private fun updateToolsUi() {
         val isIdle = runPhase == RunPhase.IDLE
         inspectTargetButton?.isEnabled = isIdle && !isProbing
         copyInspectorButton?.isEnabled = !lastInspectorReadout.isNullOrEmpty()
 
-        applyProbeSampleToggleUi()
-        probeSample1xButton?.isEnabled = isIdle && !isProbing
-        probeSample3xButton?.isEnabled = isIdle && !isProbing
+        probeOffsetInput?.isEnabled = isIdle && !isProbing
+        probeRunsInput?.isEnabled = isIdle && !isProbing
         probePinText?.text = formatProbePinStatus()
         val hasPinTool = hasDedicatedProbePinTool()
         probeSetPinButton?.visibility = if (hasPinTool) View.VISIBLE else View.GONE
@@ -1866,11 +1876,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         }
     }
 
-    private fun postProbePillStage(stage: ProbeStage, sampleIndex: Int) {
+    private fun postProbePillStage(
+        stage: ProbeStage,
+        sampleIndex: Int,
+        scheduledShortLabel: String? = probeScheduledShortLabel
+    ) {
         host.mainHandler.post {
             if (isProbing && overlayView != null) {
                 probeStage = stage
                 probeSampleIndex = sampleIndex
+                probeScheduledShortLabel = scheduledShortLabel
                 updatePillUi()
             }
         }
@@ -1894,14 +1909,64 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             return
         }
 
+        val initialNowSntpMs = host.ntpClient.currentInternetTimeMs()
+        if (initialNowSntpMs == null) {
+            probeReadoutText?.let { readout ->
+                readout.setText(R.string.overlay_probe_sync_required)
+                readout.setTextColor(errorColor(readout))
+            }
+            requestClampToScreen()
+            return
+        }
+
+        val offsetInput = probeOffsetInput
+        val offsetMs = if (offsetInput != null) {
+            CheckoutProbe.parseOffsetMs(offsetInput.text?.toString().orEmpty())
+        } else {
+            probeOffsetMs
+        }
+        if (offsetMs == null) {
+            probeReadoutText?.let { readout ->
+                readout.setText(R.string.overlay_probe_invalid_offset)
+                readout.setTextColor(errorColor(readout))
+            }
+            requestClampToScreen()
+            return
+        }
+
+        val runsInput = probeRunsInput
+        val requestedCount = if (runsInput != null) {
+            CheckoutProbe.parseRuns(runsInput.text?.toString().orEmpty())
+        } else {
+            probeRuns
+        }
+        if (requestedCount == null) {
+            probeReadoutText?.let { readout ->
+                readout.setText(R.string.overlay_probe_invalid_runs)
+                readout.setTextColor(errorColor(readout))
+            }
+            requestClampToScreen()
+            return
+        }
+
+        probeOffsetMs = offsetMs
+        probeRuns = requestedCount
+        commonPrefs.edit()
+            .putInt(KEY_PROBE_OFFSET_MS, offsetMs)
+            .putInt(KEY_PROBE_RUNS, requestedCount)
+            .apply()
+
         val pinX = probeCoords.rawX.roundToInt()
         val pinY = probeCoords.rawY.roundToInt()
-        val requestedCount = CheckoutProbe.normalizeSampleCount(probeSampleCount)
+        val zoneId = ZoneId.systemDefault()
+        val firstScheduledSntpMs = CheckoutProbe.computeNextScheduledSntpMs(initialNowSntpMs, offsetMs)
+        val firstShortLabel = CheckoutProbe.formatShortSecond(firstScheduledSntpMs, zoneId)
 
         isProbing = true
-        probeStage = ProbeStage.WAIT_SHELL
+        probeStage = ProbeStage.WAITING_SCHEDULE
         probeSampleIndex = 1
         probeSampleTotal = requestedCount
+        probeScheduledShortLabel = firstShortLabel
         lastProbeResult = null
         lastProbeLog = null
         probeApplyStatusText?.visibility = View.GONE
@@ -1929,9 +1994,61 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                         cancelledByUser = true
                         break
                     }
-                    postProbePillStage(ProbeStage.WAIT_SHELL, sampleIdx)
 
                     host.awaitGestureIdle(ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS + 120L)
+                    if (!isActive) {
+                        cancelledByUser = true
+                        break
+                    }
+
+                    val nowSntpMs = host.ntpClient.currentInternetTimeMs()
+                    if (nowSntpMs == null) {
+                        abortMessage = getString(R.string.overlay_probe_sync_required)
+                        break
+                    }
+                    val scheduledSntpMs = if (sampleIdx == 1 && firstScheduledSntpMs >= nowSntpMs + CheckoutProbe.PRE_CHECK_LEAD_MS) {
+                        firstScheduledSntpMs
+                    } else {
+                        CheckoutProbe.computeNextScheduledSntpMs(nowSntpMs, offsetMs)
+                    }
+                    val scheduledShortLabel = CheckoutProbe.formatShortSecond(scheduledSntpMs, zoneId)
+                    postProbePillStage(ProbeStage.WAITING_SCHEDULE, sampleIdx, scheduledShortLabel)
+
+                    // Fail fast if no Shopee window is visible or pin sits on "Buat Pesanan".
+                    val preWindows = host.getInteractiveWindows()
+                    val preTargetPkg = NodeInspector.detectShopeePackageAt(
+                        windows = preWindows,
+                        ownPackageName = host.ownPackageName,
+                        targetX = pinX,
+                        targetY = pinY
+                    )
+                    if (preTargetPkg == null) {
+                        abortMessage = getString(R.string.overlay_probe_no_shopee)
+                        break
+                    }
+                    val preNodeAtPin = NodeInspector.inspectAt(
+                        windows = preWindows,
+                        ownPackageName = host.ownPackageName,
+                        targetX = pinX,
+                        targetY = pinY
+                    )
+                    if (NodeInspector.isOrderButtonNode(preNodeAtPin)) {
+                        abortMessage = getString(R.string.overlay_probe_unsafe_order_btn)
+                        break
+                    }
+
+                    // Sleep coarsely until ~PRE_CHECK_LEAD_MS before target to re-verify window/safety off T=0 path.
+                    while (isActive) {
+                        val curSntpMs = host.ntpClient.currentInternetTimeMs()
+                        if (curSntpMs == null) {
+                            abortMessage = getString(R.string.overlay_probe_sync_required)
+                            break
+                        }
+                        val remainingMs = scheduledSntpMs - curSntpMs
+                        if (remainingMs <= CheckoutProbe.PRE_CHECK_LEAD_MS) break
+                        delay(minOf(remainingMs - CheckoutProbe.PRE_CHECK_LEAD_MS, WAIT_SLICE_MS))
+                    }
+                    if (abortMessage != null) break
                     if (!isActive) {
                         cancelledByUser = true
                         break
@@ -1966,7 +2083,44 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                     isProbePollingActive = true
                     drainProbeWakeups()
 
+                    // Phase 1: sleep coarsely with coroutine delay until ~25ms before elapsedRealtime() deadline.
+                    var targetElapsedMs = 0L
+                    while (isActive) {
+                        val curSntpMs = host.ntpClient.currentInternetTimeMs()
+                        if (curSntpMs == null) {
+                            abortMessage = getString(R.string.overlay_probe_sync_required)
+                            break
+                        }
+                        targetElapsedMs = SystemClock.elapsedRealtime() + (scheduledSntpMs - curSntpMs)
+                        val remainingMs = targetElapsedMs - SystemClock.elapsedRealtime()
+                        if (remainingMs <= ClickSchedule.BUSY_WAIT_WINDOW_MS) break
+                        delay(minOf(remainingMs - ClickSchedule.BUSY_WAIT_WINDOW_MS, WAIT_SLICE_MS))
+                    }
+                    if (abortMessage != null) {
+                        isProbePollingActive = false
+                        break
+                    }
+
+                    // Phase 2: tight yield/spin check against monotonic elapsedRealtime() deadline.
+                    val finalNowSntpMs = host.ntpClient.currentInternetTimeMs()
+                    if (finalNowSntpMs == null) {
+                        isProbePollingActive = false
+                        abortMessage = getString(R.string.overlay_probe_sync_required)
+                        break
+                    }
+                    targetElapsedMs = SystemClock.elapsedRealtime() + (scheduledSntpMs - finalNowSntpMs)
+                    while (isActive && SystemClock.elapsedRealtime() < targetElapsedMs) {
+                        Thread.yield()
+                    }
+                    if (!isActive) {
+                        isProbePollingActive = false
+                        cancelledByUser = true
+                        break
+                    }
+
                     val tClick = SystemClock.elapsedRealtime()
+                    val tClickSntpMs = host.ntpClient.currentInternetTimeMs()
+                        ?: (scheduledSntpMs + (tClick - targetElapsedMs))
                     val dispatched = host.dispatchTap(
                         probeCoords.rawX,
                         probeCoords.rawY,
@@ -1978,6 +2132,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                             CheckoutProbeSample(
                                 index = sampleIdx,
                                 targetPackage = targetPkg,
+                                scheduledSntpMs = scheduledSntpMs,
+                                tClickSntpMs = tClickSntpMs,
                                 tClickElapsedMs = tClick,
                                 tShellElapsedMs = null,
                                 initialPriceState = null,
@@ -2011,13 +2167,13 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                         if (tShell == null && snapshot.hasWatchButton) {
                             tShell = scanElapsed
                             initialState = CheckoutProbe.classifyInitialPriceState(snapshot)
-                            postProbePillStage(ProbeStage.WAIT_PRICE, sampleIdx)
+                            postProbePillStage(ProbeStage.WAIT_PRICE, sampleIdx, scheduledShortLabel)
                         }
 
                         if (tShell != null && tPrice == null && CheckoutProbe.isPriceReady(snapshot)) {
                             tPrice = scanElapsed
                             priceRp = snapshot.selectedPrice?.amount
-                            postProbePillStage(ProbeStage.DONE, sampleIdx)
+                            postProbePillStage(ProbeStage.DONE, sampleIdx, scheduledShortLabel)
                             break
                         }
 
@@ -2042,6 +2198,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                             CheckoutProbeSample(
                                 index = sampleIdx,
                                 targetPackage = targetPkg,
+                                scheduledSntpMs = scheduledSntpMs,
+                                tClickSntpMs = tClickSntpMs,
                                 tClickElapsedMs = tClick,
                                 tShellElapsedMs = null,
                                 initialPriceState = null,
@@ -2062,7 +2220,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                         cancelledByUser = true
                         break
                     }
-                    postProbePillStage(ProbeStage.BACK, sampleIdx)
+                    postProbePillStage(ProbeStage.BACK, sampleIdx, scheduledShortLabel)
                     val backPressed = host.performGlobalBack()
 
                     val disappearDeadline = SystemClock.elapsedRealtime() + CheckoutProbe.BACK_DISAPPEAR_TIMEOUT_MS
@@ -2095,6 +2253,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                         CheckoutProbeSample(
                             index = sampleIdx,
                             targetPackage = targetPkg,
+                            scheduledSntpMs = scheduledSntpMs,
+                            tClickSntpMs = tClickSntpMs,
                             tClickElapsedMs = tClick,
                             tShellElapsedMs = tShell,
                             initialPriceState = initialState,
@@ -2124,6 +2284,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                         targetPackage = finalPkg,
                         pinX = pinX,
                         pinY = pinY,
+                        offsetMs = offsetMs,
                         requestedCount = requestedCount
                     )
                 } else {
@@ -2133,15 +2294,18 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                     pinX = pinX,
                     pinY = pinY,
                     targetPackage = finalPkg,
+                    offsetMs = offsetMs,
                     requestedCount = requestedCount,
                     samples = finalSamples,
-                    result = result
+                    result = result,
+                    zoneId = zoneId
                 )
 
                 host.mainHandler.post {
                     isProbing = false
                     probeJob = null
                     probeStage = ProbeStage.IDLE
+                    probeScheduledShortLabel = null
                     lastProbeResult = result
                     lastProbeLog = logText
 
@@ -2234,6 +2398,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     companion object {
         private const val COMMON_PREFS_NAME = "autoclick_prefs"
         private const val KEY_PROBE_SAMPLE_COUNT = "probe_sample_count"
+        private const val KEY_PROBE_OFFSET_MS = "probe_offset_ms"
+        private const val KEY_PROBE_RUNS = "probe_runs"
 
         private const val KEY_TARGET_HOUR = "target_hour"
         private const val KEY_TARGET_MINUTE = "target_minute"

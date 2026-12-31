@@ -1,5 +1,7 @@
 package com.auto.autoclick
 
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,6 +13,77 @@ class CheckoutProbeTest {
 
     private val btnBounds = ScreenBounds(845, 2602, 1145, 2667)
     private val priceBounds = ScreenBounds(504, 2626, 740, 2699)
+    private val utc = ZoneOffset.UTC
+
+    private fun utcMs(hour: Int, minute: Int, second: Int, millis: Int): Long {
+        return LocalDateTime.of(2026, 12, 31, hour, minute, second, millis * 1_000_000)
+            .toInstant(utc)
+            .toEpochMilli()
+    }
+
+    @Test
+    fun parseOffsetAndRuns_enforcesBounds() {
+        assertEquals(0, CheckoutProbe.parseOffsetMs("0"))
+        assertEquals(500, CheckoutProbe.parseOffsetMs("500"))
+        assertEquals(999, CheckoutProbe.parseOffsetMs("999"))
+        assertNull(CheckoutProbe.parseOffsetMs("-1"))
+        assertNull(CheckoutProbe.parseOffsetMs("1000"))
+        assertNull(CheckoutProbe.parseOffsetMs(""))
+        assertNull(CheckoutProbe.parseOffsetMs("abc"))
+
+        assertEquals(1, CheckoutProbe.parseRuns("1"))
+        assertEquals(3, CheckoutProbe.parseRuns("3"))
+        assertEquals(20, CheckoutProbe.parseRuns("20"))
+        assertNull(CheckoutProbe.parseRuns("0"))
+        assertNull(CheckoutProbe.parseRuns("21"))
+        assertNull(CheckoutProbe.parseRuns(""))
+    }
+
+    @Test
+    fun computeNextScheduledSntpMs_enforcesMinLeadAndOffsetSlot() {
+        // 11:11:03.000 + 1200ms = 11:11:04.200 -> earliest .500 is 11:11:04.500
+        assertEquals(
+            utcMs(11, 11, 4, 500),
+            CheckoutProbe.computeNextScheduledSntpMs(utcMs(11, 11, 3, 0), offsetMs = 500)
+        )
+        // Exact 1200ms boundary: 11:11:03.300 + 1200ms = 11:11:04.500 -> stays at :04.500
+        assertEquals(
+            utcMs(11, 11, 4, 500),
+            CheckoutProbe.computeNextScheduledSntpMs(utcMs(11, 11, 3, 300), offsetMs = 500)
+        )
+        // 1ms past boundary: 11:11:03.301 + 1200ms = 11:11:04.501 -> jumps to :05.500
+        assertEquals(
+            utcMs(11, 11, 5, 500),
+            CheckoutProbe.computeNextScheduledSntpMs(utcMs(11, 11, 3, 301), offsetMs = 500)
+        )
+        // Offset 0: 11:11:03.800 + 1200ms = 11:11:05.000 -> exact :05.000
+        assertEquals(
+            utcMs(11, 11, 5, 0),
+            CheckoutProbe.computeNextScheduledSntpMs(utcMs(11, 11, 3, 800), offsetMs = 0)
+        )
+        // Offset 0 past boundary: 11:11:03.801 + 1200ms = 11:11:05.001 -> jumps to :06.000
+        assertEquals(
+            utcMs(11, 11, 6, 0),
+            CheckoutProbe.computeNextScheduledSntpMs(utcMs(11, 11, 3, 801), offsetMs = 0)
+        )
+    }
+
+    @Test
+    fun computeBoundarySntpMs_handlesPositiveAndZeroOffsets() {
+        assertEquals(
+            utcMs(11, 11, 5, 0),
+            CheckoutProbe.computeBoundarySntpMs(utcMs(11, 11, 4, 500))
+        )
+        assertEquals(
+            utcMs(11, 11, 5, 0),
+            CheckoutProbe.computeBoundarySntpMs(utcMs(11, 11, 4, 1))
+        )
+        assertEquals(
+            utcMs(11, 11, 5, 0),
+            CheckoutProbe.computeBoundarySntpMs(utcMs(11, 11, 5, 0))
+        )
+        assertEquals(":04.500", CheckoutProbe.formatShortSecond(utcMs(11, 11, 4, 500), utc))
+    }
 
     @Test
     fun classifyInitialPriceState_distinguishesAllFourStates() {
@@ -52,17 +125,47 @@ class CheckoutProbeTest {
     }
 
     @Test
-    fun computeResult_computesMediansJitterLeadAndFixedDelay() {
-        // Sample 1: Shell=310, API=440, Total=750
-        // Sample 2: Shell=300, API=410, Total=710
-        // Sample 3: Shell=340, API=460, Total=800
-        // Medians: Shell=310, API=440, Total=750, min=710, max=800, Jitter=(800-710)/2=45
-        // Est. Lead = 310 + (440 * 0.40).toLong() = 310 + 176 = 486
-        // Fixed Delay = 750 + 45 + 100 = 895
+    fun computeResult_andFormatLog_emitWallClockDeltasAndBoundary() {
+        // Sample 1: sched :04.500, click :04.502 (+2ms drift), shell +310ms (:04.812), api +328ms -> price :05.140 (+140ms vs :05.000)
+        // Sample 2: sched :07.500, click :07.501 (+1ms drift), shell +294ms (:07.795), api +145ms -> price :07.940 (-60ms vs :08.000)
+        // Sample 3: sched :10.500, click :10.503 (+3ms drift), shell +340ms (:10.843), api +460ms -> price :11.303 (+303ms vs :11.000)
         val samples = listOf(
-            CheckoutProbeSample(1, "com.shopee.lite.id", 1_000L, 1_310L, InitialPriceState.RP0, 1_750L, 55_000L, backPressed = true),
-            CheckoutProbeSample(2, "com.shopee.lite.id", 3_000L, 3_300L, InitialPriceState.MEMUAT, 3_710L, 55_000L, backPressed = true),
-            CheckoutProbeSample(3, "com.shopee.lite.id", 5_000L, 5_340L, InitialPriceState.BLANK, 5_800L, 55_000L, backPressed = true)
+            CheckoutProbeSample(
+                index = 1,
+                targetPackage = "com.shopee.lite.id",
+                scheduledSntpMs = utcMs(11, 11, 4, 500),
+                tClickSntpMs = utcMs(11, 11, 4, 502),
+                tClickElapsedMs = 1_000L,
+                tShellElapsedMs = 1_310L,
+                initialPriceState = InitialPriceState.RP0,
+                tPriceElapsedMs = 1_638L,
+                priceRp = 55_000L,
+                backPressed = true
+            ),
+            CheckoutProbeSample(
+                index = 2,
+                targetPackage = "com.shopee.lite.id",
+                scheduledSntpMs = utcMs(11, 11, 7, 500),
+                tClickSntpMs = utcMs(11, 11, 7, 501),
+                tClickElapsedMs = 3_000L,
+                tShellElapsedMs = 3_294L,
+                initialPriceState = InitialPriceState.MEMUAT,
+                tPriceElapsedMs = 3_439L,
+                priceRp = 55_000L,
+                backPressed = true
+            ),
+            CheckoutProbeSample(
+                index = 3,
+                targetPackage = "com.shopee.lite.id",
+                scheduledSntpMs = utcMs(11, 11, 10, 500),
+                tClickSntpMs = utcMs(11, 11, 10, 503),
+                tClickElapsedMs = 5_000L,
+                tShellElapsedMs = 5_340L,
+                initialPriceState = InitialPriceState.BLANK,
+                tPriceElapsedMs = 5_800L,
+                priceRp = 55_000L,
+                backPressed = true
+            )
         )
 
         val result = CheckoutProbe.computeResult(
@@ -70,48 +173,63 @@ class CheckoutProbeTest {
             targetPackage = "com.shopee.lite.id",
             pinX = 540,
             pinY = 1800,
+            offsetMs = 500,
             requestedCount = 3
         )
         assertNotNull(result)
         result!!
         assertEquals(3, result.successfulCount)
+        assertEquals(500, result.offsetMs)
         assertEquals(310L, result.medianShellMs)
-        assertEquals(440L, result.medianApiMs)
-        assertEquals(750L, result.medianTotalMs)
-        assertEquals(45L, result.jitterMs)
-        assertEquals(486L, result.estLeadMs)
-        assertEquals(895L, result.recommendedFixedDelayMs)
+        assertEquals(328L, result.medianApiMs)
+        assertEquals(638L, result.medianTotalMs)
+        // min=439, max=800 -> jitter=(800-439)/2=180
+        assertEquals(180L, result.jitterMs)
+        // estLead = 310 + (328 * 0.40).toLong() = 310 + 131 = 441
+        assertEquals(441L, result.estLeadMs)
+        // fixedDelay = 638 + 180 + 100 = 918
+        assertEquals(918L, result.recommendedFixedDelayMs)
         assertEquals(55_000L, result.priceRp)
-        assertFalse(result.firstSampleSlow)
 
         val summary = result.formatSummary()
-        assertTrue(summary.contains("Shell: 310ms | API: 440ms | Total: 750ms (±45ms)"))
-        assertTrue(summary.contains("Est. Lead: 486ms | Price: Rp55.000"))
-        assertFalse(summary.contains("Note: #1 slower"))
+        assertTrue(summary.contains("Shell: 310ms | API: 328ms | Total: 638ms (±180ms)"))
+        assertTrue(summary.contains("Est. Lead: 441ms | Price: Rp55.000"))
 
-        val log = CheckoutProbe.formatLog(540, 1800, "com.shopee.lite.id", 3, samples, result)
-        assertTrue(log.contains("tShell=1310 (310ms, Rp0)"))
-        assertTrue(log.contains("tPrice=1750 (API 440ms, Tot 750ms)"))
-        assertTrue(log.contains("price=Rp55.000"))
-        assertTrue(log.contains("memuat"))
-        assertTrue(log.contains("blank"))
+        val log = CheckoutProbe.formatLog(540, 1800, "com.shopee.lite.id", 500, 3, samples, result, utc)
+        assertTrue(log.contains("offset=500ms · 3/3 ok"))
+        assertTrue(log.contains("sched: 11:11:04.500"))
+        assertTrue(log.contains("click: 11:11:04.502 (drift +2ms)"))
+        assertTrue(log.contains("shell: 11:11:04.812 (+310ms, Rp0)"))
+        assertTrue(log.contains("price: 11:11:05.140 (api=+328ms, total=+638ms, Rp55.000, +140ms vs :05.000)"))
+        assertTrue(log.contains("shell: 11:11:07.795 (+294ms, memuat)"))
+        assertTrue(log.contains("price: 11:11:07.940 (api=+145ms, total=+439ms, Rp55.000, -60ms vs :08.000)"))
+        assertTrue(log.contains("shell: 11:11:10.843 (+340ms, blank)"))
+        assertTrue(log.contains("=== Summary ==="))
+        assertTrue(log.contains("offsetMs: 500ms"))
+        assertTrue(log.contains("runs: 3/3 ok"))
+        assertTrue(log.contains("target: com.shopee.lite.id"))
+        assertTrue(log.contains("Median Shell: 310ms"))
+        assertTrue(log.contains("Median API: 328ms"))
+        assertTrue(log.contains("Median Total: 638ms"))
+        assertTrue(log.contains("Jitter: 180ms"))
+        assertTrue(log.contains("Est. Lead: 441ms"))
     }
 
     @Test
     fun computeResult_flagsSlowFirstSampleAndHandlesSingleRun() {
         val coldSamples = listOf(
-            CheckoutProbeSample(1, "com.shopee.id", 1_000L, 1_550L, InitialPriceState.MEMUAT, 2_150L, 42_000L, true),
-            CheckoutProbeSample(2, "com.shopee.id", 3_000L, 3_300L, InitialPriceState.RP0, 3_740L, 42_000L, true),
-            CheckoutProbeSample(3, "com.shopee.id", 5_000L, 5_310L, InitialPriceState.RP0, 5_760L, 42_000L, true)
+            CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 4, 500), utcMs(11, 11, 4, 501), 1_000L, 1_550L, InitialPriceState.MEMUAT, 2_150L, 42_000L, true),
+            CheckoutProbeSample(2, "com.shopee.id", utcMs(11, 11, 7, 500), utcMs(11, 11, 7, 501), 3_000L, 3_300L, InitialPriceState.RP0, 3_740L, 42_000L, true),
+            CheckoutProbeSample(3, "com.shopee.id", utcMs(11, 11, 10, 500), utcMs(11, 11, 10, 501), 5_000L, 5_310L, InitialPriceState.RP0, 5_760L, 42_000L, true)
         )
-        val coldResult = CheckoutProbe.computeResult(coldSamples, "com.shopee.id", 100, 200, 3)!!
+        val coldResult = CheckoutProbe.computeResult(coldSamples, "com.shopee.id", 100, 200, 500, 3)!!
         assertTrue(coldResult.firstSampleSlow)
         assertTrue(coldResult.formatSummary().contains("Note: #1 slower (1150ms vs 750ms warm)"))
 
         val single = listOf(
-            CheckoutProbeSample(1, "com.shopee.id", 1_000L, 1_300L, InitialPriceState.ALREADY_PRICED, 1_300L, 30_000L, true)
+            CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 5, 0), utcMs(11, 11, 5, 2), 1_000L, 1_300L, InitialPriceState.ALREADY_PRICED, 1_300L, 30_000L, true)
         )
-        val singleResult = CheckoutProbe.computeResult(single, "com.shopee.id", 100, 200, 1)!!
+        val singleResult = CheckoutProbe.computeResult(single, "com.shopee.id", 100, 200, 0, 1)!!
         assertEquals(0L, singleResult.medianApiMs)
         assertEquals(0L, singleResult.jitterMs)
         assertEquals(300L, singleResult.estLeadMs)
@@ -120,14 +238,30 @@ class CheckoutProbeTest {
     }
 
     @Test
-    fun computeResult_returnsNullWhenAllSamplesFailed() {
+    fun computeResult_returnsNullWhenAllSamplesFailed_andLogsTimeout() {
         val failed = listOf(
-            CheckoutProbeSample(1, "com.shopee.id", 1_000L, null, null, null, null, backPressed = false, abortReason = "tShell timeout (5000ms)")
+            CheckoutProbeSample(
+                index = 1,
+                targetPackage = "com.shopee.id",
+                scheduledSntpMs = utcMs(11, 11, 4, 500),
+                tClickSntpMs = utcMs(11, 11, 4, 503),
+                tClickElapsedMs = 1_000L,
+                tShellElapsedMs = null,
+                initialPriceState = null,
+                tPriceElapsedMs = null,
+                priceRp = null,
+                backPressed = false,
+                abortReason = "tShell timeout (5000ms)"
+            )
         )
-        assertNull(CheckoutProbe.computeResult(failed, "com.shopee.id", 100, 200, 3))
-        val log = CheckoutProbe.formatLog(100, 200, "com.shopee.id", 3, failed, null)
-        assertTrue(log.contains("tShell=null initialState=null tPrice=null price=null back=no"))
-        assertTrue(log.contains("tShell timeout"))
+        assertNull(CheckoutProbe.computeResult(failed, "com.shopee.id", 100, 200, 500, 3))
+        val log = CheckoutProbe.formatLog(100, 200, "com.shopee.id", 500, 3, failed, null, utc)
+        assertTrue(log.contains("sched: 11:11:04.500"))
+        assertTrue(log.contains("click: 11:11:04.503 (drift +3ms)"))
+        assertTrue(log.contains("shell: TIMEOUT (5000ms)"))
+        assertTrue(log.contains("price: -"))
+        assertTrue(log.contains("back:  no"))
+        assertTrue(log.contains("runs: 0/3 ok"))
     }
 
     @Test

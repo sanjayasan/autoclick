@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical">
@@ -118,59 +117,95 @@
             android:background="?attr/colorOutlineVariant" />
 
         <!-- UI Checkout Probe -->
+        <com.google.android.material.textview.MaterialTextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/overlay_probe_title"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
+            android:layout_marginTop="3dp"
             android:orientation="horizontal">
 
-            <com.google.android.material.textview.MaterialTextView
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
                 android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:text="@string/overlay_probe_title"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="10sp"
-                android:textStyle="bold" />
+                android:orientation="vertical">
 
-            <com.google.android.material.button.MaterialButtonToggleGroup
-                android:id="@+id/probeSampleToggle"
-                android:layout_width="wrap_content"
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/overlay_probe_offset_label"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="9.5sp" />
+
+                <EditText
+                    android:id="@+id/probeOffsetInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="26dp"
+                    android:layout_marginTop="2dp"
+                    android:background="@drawable/bg_input_field"
+                    android:digits="0123456789"
+                    android:fontFamily="monospace"
+                    android:fontFeatureSettings="tnum"
+                    android:imeOptions="actionNext"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:maxLength="3"
+                    android:maxLines="1"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:selectAllOnFocus="true"
+                    android:singleLine="true"
+                    android:text="500"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                app:checkedButton="@id/probeSample3xButton"
-                app:selectionRequired="true"
-                app:singleSelection="true">
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/probeSample1xButton"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="34dp"
-                    android:layout_height="22dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:paddingStart="2dp"
-                    android:paddingEnd="2dp"
-                    android:text="@string/overlay_probe_samples_1x"
+                <com.google.android.material.textview.MaterialTextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/overlay_probe_runs_label"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="9.5sp" />
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/probeSample3xButton"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="34dp"
-                    android:layout_height="22dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:minHeight="0dp"
-                    android:paddingStart="2dp"
-                    android:paddingEnd="2dp"
-                    android:text="@string/overlay_probe_samples_3x"
-                    android:textSize="9.5sp" />
-            </com.google.android.material.button.MaterialButtonToggleGroup>
+                <EditText
+                    android:id="@+id/probeRunsInput"
+                    android:layout_width="match_parent"
+                    android:layout_height="26dp"
+                    android:layout_marginTop="2dp"
+                    android:background="@drawable/bg_input_field"
+                    android:digits="0123456789"
+                    android:fontFamily="monospace"
+                    android:fontFeatureSettings="tnum"
+                    android:imeOptions="actionDone"
+                    android:importantForAutofill="no"
+                    android:inputType="number"
+                    android:maxLength="2"
+                    android:maxLines="1"
+                    android:paddingStart="6dp"
+                    android:paddingEnd="6dp"
+                    android:selectAllOnFocus="true"
+                    android:singleLine="true"
+                    android:text="3"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="11sp" />
+            </LinearLayout>
         </LinearLayout>
 
         <LinearLayout
