@@ -242,7 +242,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -1235,9 +1236,12 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         params.flags = if (focusable) {
             (params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         } else {
-            (params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+            (params.flags or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) and
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv() and
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH.inv()
         }
@@ -1297,6 +1301,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         if (clampedX != params.x || clampedY != params.y) {
             params.x = clampedX
             params.y = clampedY
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             runCatching { host.windowManager.updateViewLayout(view, params) }
         }
     }
@@ -1339,6 +1344,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                         val maxY = (metrics.heightPixels - moveTarget.height).coerceAtLeast(0)
                         params.x = (initialX + dx.roundToInt()).coerceIn(0, maxX)
                         params.y = (initialY + dy.roundToInt()).coerceIn(0, maxY)
+                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                         if (overlayView === moveTarget) {
                             runCatching { host.windowManager.updateViewLayout(moveTarget, params) }
                         }

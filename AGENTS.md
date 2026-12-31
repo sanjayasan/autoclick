@@ -32,6 +32,7 @@
        - **Collapsed pill status flow**: `T1:<count>` -> `HND` -> `T2` -> `W:T3` -> `PRICE` -> `DONE` (or `T1:FAIL` / `ABORT` / `TIMEOUT`).
 - **Timing Engine (`NtpTimeClient.kt`)**: Raw UDP SNTP (port 123) against `time.google.com` with `pool.ntp.org` fallback. Take 3-5 samples, keep the lowest round-trip time sample, compute offset with `((T2 - T1) + (T3 - T4)) / 2`, and anchor to `SystemClock.elapsedRealtime()`. Never rely on `System.currentTimeMillis()` during countdown/click execution.
 - **Overlay Gotchas**:
+  - Keep `FLAG_KEEP_SCREEN_ON` set on the active overlay window (`BaseOverlayController`) across expanded, collapsed pill, Armed, Running, and Probe states (no WakeLock or extra manifest permissions); removing the overlay on dismiss/stop immediately restores normal screen timeout.
   - Toggle `FLAG_NOT_FOCUSABLE` dynamically: keep it ON when idle so touches/back pass to underlying apps; turn it OFF only while an `EditText` inside the panel has focus so the soft keyboard opens.
   - Switch the target crosshair marker to `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE` while clicking runs so `dispatchGesture()` taps pass through to the app underneath.
   - Use raw display coordinates consistently between crosshair placement and `dispatchGesture()`.
