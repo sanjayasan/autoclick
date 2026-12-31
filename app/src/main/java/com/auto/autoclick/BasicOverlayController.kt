@@ -6,6 +6,7 @@ import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.textview.MaterialTextView
+import kotlin.math.roundToInt
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -34,7 +35,7 @@ class BasicOverlayController(host: OverlayHost) : BaseOverlayController(host) {
     override val layoutResId: Int = R.layout.overlay_basic
     override val panelTitleRes: Int = R.string.overlay_title_basic
     override val modePrefsName: String = PREFS_NAME
-    override val markerSlots: List<TargetSlot> = listOf(TargetSlot.SINGLE)
+    override val markerSlots: List<TargetSlot> = listOf(TargetSlot.SINGLE, TargetSlot.PROBE)
 
     private var clickMode = ClickMode.REPEAT
     private var activeRunMode = ClickMode.REPEAT
@@ -131,6 +132,57 @@ class BasicOverlayController(host: OverlayHost) : BaseOverlayController(host) {
 
     override fun resolveMarkerForInspector(): TargetSlot? {
         return TargetSlot.SINGLE.takeIf { markers.getCoordinates(it) != null }
+    }
+
+    override fun resolveProbeCoordinates(): TargetCoordinates? {
+        return markers.getLockedCoordinates(TargetSlot.PROBE)
+            ?: markers.getLockedCoordinates(TargetSlot.SINGLE)
+    }
+
+    override fun formatProbePinStatus(): String {
+        if (markers.getState(TargetSlot.PROBE) == TargetState.EDITING) {
+            return getString(R.string.overlay_probe_pin_editing)
+        }
+        val probeCoords = markers.getLockedCoordinates(TargetSlot.PROBE)
+        if (probeCoords != null) {
+            return getString(
+                R.string.overlay_probe_pin_custom,
+                probeCoords.rawX.roundToInt(),
+                probeCoords.rawY.roundToInt()
+            )
+        }
+        val singleCoords = markers.getLockedCoordinates(TargetSlot.SINGLE)
+        if (singleCoords != null) {
+            return getString(
+                R.string.overlay_probe_pin_target,
+                singleCoords.rawX.roundToInt(),
+                singleCoords.rawY.roundToInt()
+            )
+        }
+        return getString(R.string.overlay_probe_pin_unset)
+    }
+
+    override fun getProbeMissingPinErrorRes(): Int = R.string.overlay_probe_no_pin
+
+    override fun getProbeApplyButtonTextRes(): Int = R.string.overlay_probe_apply_lead
+
+    override fun applyProbeResult(result: CheckoutProbeResult) {
+        applyLeadTimeMs(result.estLeadMs)
+    }
+
+    override fun hasDedicatedProbePinTool(): Boolean = true
+
+    override fun isDedicatedProbePinSet(): Boolean = markers.getState(TargetSlot.PROBE) == TargetState.LOCKED
+
+    override fun isDedicatedProbePinEditing(): Boolean = markers.getState(TargetSlot.PROBE) == TargetState.EDITING
+
+    override fun onProbePinSetClicked() {
+        markers.togglePlacement(TargetSlot.PROBE)
+    }
+
+    override fun onProbePinClearClicked() {
+        markers.clearSlot(TargetSlot.PROBE)
+        clearPersistedMarker(TargetSlot.PROBE)
     }
 
     override fun prepareRun(): PreparedRun? {

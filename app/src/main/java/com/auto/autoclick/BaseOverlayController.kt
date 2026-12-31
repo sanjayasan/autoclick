@@ -27,6 +27,7 @@ import androidx.appcompat.view.ContextThemeWrapper
 import androidx.core.view.ViewCompat
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.textview.MaterialTextView
 import java.time.LocalTime
@@ -38,9 +39,11 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shared floating overlay shell used by all [OverlayKind] panel controllers.
@@ -98,11 +101,22 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private var restoreExpandedAfterPlacement = false
     private var pendingFocusClear: Runnable? = null
     private var copyFeedbackReset: Runnable? = null
+    private var copyProbeLogFeedbackReset: Runnable? = null
     private var copyT1LogFeedbackReset: Runnable? = null
 
     private var lastInspectorReadout: String? = null
-    private var lastProbeResult: NetworkProbeResult? = null
+    private var lastProbeResult: CheckoutProbeResult? = null
+    private var lastProbeLog: String? = null
+    private var probeSampleCount: Int = CheckoutProbe.DEFAULT_SAMPLE_COUNT
     private var isProbing = false
+    private var probeStage = ProbeStage.IDLE
+    private var probeSampleIndex = 0
+    private var probeSampleTotal = CheckoutProbe.DEFAULT_SAMPLE_COUNT
+    @Volatile
+    private var isProbePollingActive = false
+    @Volatile
+    private var activeProbeTargetPackage: String? = null
+    private val probeWakeupChannel = Channel<Unit>(capacity = Channel.CONFLATED)
     private var baseTargetTime: LocalTime? = null
     private var isUpdatingTimeFieldsProgrammatically = false
     protected var isLoadingPrefs = false
@@ -159,15 +173,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     private var copyInspectorButton: MaterialButton? = null
     private var inspectorScrollView: ScrollView? = null
     private var inspectorReadoutText: MaterialTextView? = null
-    private var probeUrlInput: EditText? = null
+    private var probeSampleToggle: MaterialButtonToggleGroup? = null
+    private var probeSample1xButton: MaterialButton? = null
+    private var probeSample3xButton: MaterialButton? = null
+    private var probePinText: MaterialTextView? = null
+    private var probeClearPinButton: MaterialButton? = null
+    private var probeSetPinButton: MaterialButton? = null
     private var probeButton: MaterialButton? = null
+    private var copyProbeLogButton: MaterialButton? = null
     private var probeReadoutText: MaterialTextView? = null
-    private var probeBaseLeadInput: EditText? = null
-    private var applyLeadButton: MaterialButton? = null
-    private var leadChip450: MaterialButton? = null
-    private var leadChip500: MaterialButton? = null
-    private var leadChip525: MaterialButton? = null
-    private var leadChip550: MaterialButton? = null
+    private var applyProbeButton: MaterialButton? = null
     private var probeApplyStatusText: MaterialTextView? = null
     private var t1LogSection: View? = null
     private var copyT1LogButton: MaterialButton? = null
@@ -202,6 +217,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                     restoreExpandedAfterPlacement = false
                     setCollapsed(false)
                 }
+                updateToolsUi()
                 updatePillUi()
             },
             onUpdated = { slot ->
@@ -212,6 +228,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                 }
                 onMarkerUpdated(slot)
                 updateTargetUi()
+                updateToolsUi()
             }
         )
 
@@ -263,7 +280,13 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         restoreExpandedAfterPlacement = false
         lastInspectorReadout = null
         lastProbeResult = null
+        lastProbeLog = null
         isProbing = false
+        probeStage = ProbeStage.IDLE
+        probeSampleIndex = 0
+        probeSampleTotal = probeSampleCount
+        isProbePollingActive = false
+        activeProbeTargetPackage = null
         baseTargetTime = null
         lastHelperRefreshSecond = Long.MIN_VALUE
 
@@ -318,12 +341,17 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         probeJob?.cancel()
         probeJob = null
         isProbing = false
+        isProbePollingActive = false
+        activeProbeTargetPackage = null
+        probeStage = ProbeStage.IDLE
         baseTargetTime = null
         restoreExpandedAfterPlacement = false
         pendingFocusClear?.let { host.mainHandler.removeCallbacks(it) }
         pendingFocusClear = null
         copyFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
         copyFeedbackReset = null
+        copyProbeLogFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
+        copyProbeLogFeedbackReset = null
         copyT1LogFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
         copyT1LogFeedbackReset = null
 
@@ -419,7 +447,28 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     protected open fun hasT1LogTool(): Boolean = false
     protected open fun getT1LogText(): String? = null
     protected open fun getT1LogSummary(): String? = null
+    protected abstract fun resolveProbeCoordinates(): TargetCoordinates?
+    protected abstract fun formatProbePinStatus(): String
+    protected abstract fun getProbeMissingPinErrorRes(): Int
+    protected abstract fun getProbeApplyButtonTextRes(): Int
+    protected abstract fun applyProbeResult(result: CheckoutProbeResult)
+    protected open fun hasDedicatedProbePinTool(): Boolean = false
+    protected open fun isDedicatedProbePinSet(): Boolean = false
+    protected open fun isDedicatedProbePinEditing(): Boolean = false
+    protected open fun onProbePinSetClicked() {}
+    protected open fun onProbePinClearClicked() {}
     open fun onAccessibilityEvent(event: AccessibilityEvent) {}
+
+    fun handleAccessibilityEvent(event: AccessibilityEvent) {
+        if (isProbePollingActive) {
+            val pkg = event.packageName?.toString()
+            val targetPkg = activeProbeTargetPackage
+            if (targetPkg == null || pkg == targetPkg) {
+                probeWakeupChannel.trySend(Unit)
+            }
+        }
+        onAccessibilityEvent(event)
+    }
 
     // ---- Helpers available to subclasses ----
 
@@ -522,6 +571,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                 labelText = getString(
                     when (editing) {
                         TargetSlot.SINGLE -> R.string.overlay_pill_place_target
+                        TargetSlot.PROBE -> R.string.overlay_pill_place_probe
                         TargetSlot.T1 -> R.string.overlay_pill_place_t1
                         TargetSlot.T2 -> R.string.overlay_pill_place_t2
                         TargetSlot.T3 -> R.string.overlay_pill_place_t3
@@ -529,6 +579,32 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
                 ),
                 labelColor = COLOR_CYAN
             )
+
+            isProbing -> when (probeStage) {
+                ProbeStage.WAIT_PRICE -> PillState(
+                    dotColor = COLOR_CYAN,
+                    labelText = getString(R.string.overlay_pill_probe_shell, probeSampleIndex, probeSampleTotal),
+                    labelColor = COLOR_CYAN
+                )
+
+                ProbeStage.DONE -> PillState(
+                    dotColor = COLOR_GREEN,
+                    labelText = getString(R.string.overlay_pill_probe_price, probeSampleIndex, probeSampleTotal),
+                    labelColor = COLOR_GREEN
+                )
+
+                ProbeStage.BACK -> PillState(
+                    dotColor = COLOR_AMBER,
+                    labelText = getString(R.string.overlay_pill_probe_back, probeSampleIndex, probeSampleTotal),
+                    labelColor = COLOR_AMBER
+                )
+
+                else -> PillState(
+                    dotColor = COLOR_AMBER,
+                    labelText = getString(R.string.overlay_pill_probe_wait, probeSampleIndex, probeSampleTotal),
+                    labelColor = COLOR_AMBER
+                )
+            }
 
             else -> computeModePillState() ?: PillState(
                 dotColor = colorAttr(
@@ -553,7 +629,7 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             label.setTextColor(pillState.labelColor)
         }
         collapsedActionButton?.let { button ->
-            if (isIdle) {
+            if (isIdle && !isProbing) {
                 button.setImageResource(R.drawable.ic_play)
                 button.contentDescription = getString(R.string.overlay_pill_start_action)
             } else {
@@ -771,15 +847,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         copyInspectorButton = root.findViewById(R.id.copyInspectorButton)
         inspectorScrollView = root.findViewById(R.id.inspectorScrollView)
         inspectorReadoutText = root.findViewById(R.id.inspectorReadoutText)
-        probeUrlInput = root.findViewById(R.id.probeUrlInput)
+        probeSampleToggle = root.findViewById(R.id.probeSampleToggle)
+        probeSample1xButton = root.findViewById(R.id.probeSample1xButton)
+        probeSample3xButton = root.findViewById(R.id.probeSample3xButton)
+        probePinText = root.findViewById(R.id.probePinText)
+        probeClearPinButton = root.findViewById(R.id.probeClearPinButton)
+        probeSetPinButton = root.findViewById(R.id.probeSetPinButton)
         probeButton = root.findViewById(R.id.probeButton)
+        copyProbeLogButton = root.findViewById(R.id.copyProbeLogButton)
         probeReadoutText = root.findViewById(R.id.probeReadoutText)
-        probeBaseLeadInput = root.findViewById(R.id.probeBaseLeadInput)
-        applyLeadButton = root.findViewById(R.id.applyLeadButton)
-        leadChip450 = root.findViewById(R.id.leadChip450)
-        leadChip500 = root.findViewById(R.id.leadChip500)
-        leadChip525 = root.findViewById(R.id.leadChip525)
-        leadChip550 = root.findViewById(R.id.leadChip550)
+        applyProbeButton = root.findViewById(R.id.applyProbeButton)
         probeApplyStatusText = root.findViewById(R.id.probeApplyStatusText)
         t1LogSection = root.findViewById(R.id.t1LogSection)
         copyT1LogButton = root.findViewById(R.id.copyT1LogButton)
@@ -821,15 +898,16 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         copyInspectorButton = null
         inspectorScrollView = null
         inspectorReadoutText = null
-        probeUrlInput = null
+        probeSampleToggle = null
+        probeSample1xButton = null
+        probeSample3xButton = null
+        probePinText = null
+        probeClearPinButton = null
+        probeSetPinButton = null
         probeButton = null
+        copyProbeLogButton = null
         probeReadoutText = null
-        probeBaseLeadInput = null
-        applyLeadButton = null
-        leadChip450 = null
-        leadChip500 = null
-        leadChip525 = null
-        leadChip550 = null
+        applyProbeButton = null
         probeApplyStatusText = null
         t1LogSection = null
         copyT1LogButton = null
@@ -840,14 +918,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
     }
 
     private fun loadSharedSettings() {
-        val savedBaseMs = commonPrefs.getLong(KEY_PROBE_BASE_MS, NetworkProbe.DEFAULT_BASE_LEAD_MS)
-            .coerceIn(NetworkProbe.MIN_BASE_LEAD_MS, NetworkProbe.MAX_BASE_LEAD_MS)
-        probeBaseLeadInput?.setText(savedBaseMs.toString())
-
-        val savedUrl = commonPrefs.getString(KEY_PROBE_URL, NetworkProbe.DEFAULT_PROBE_URL)
-            ?.takeIf { it.isNotBlank() }
-            ?: NetworkProbe.DEFAULT_PROBE_URL
-        probeUrlInput?.setText(savedUrl)
+        val savedSampleCount = commonPrefs.getInt(KEY_PROBE_SAMPLE_COUNT, CheckoutProbe.DEFAULT_SAMPLE_COUNT)
+        probeSampleCount = CheckoutProbe.normalizeSampleCount(savedSampleCount)
+        applyProbeSampleToggleUi()
 
         val savedHour = modePrefs.getString(KEY_TARGET_HOUR, null)
         val savedMinute = modePrefs.getString(KEY_TARGET_MINUTE, null)
@@ -881,6 +954,15 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             .putBoolean("${prefix}has", true)
             .putFloat("${prefix}x", coords.rawX)
             .putFloat("${prefix}y", coords.rawY)
+            .apply()
+    }
+
+    protected fun clearPersistedMarker(slot: TargetSlot) {
+        val prefix = "pin_${slot.prefKey}_"
+        modePrefs.edit()
+            .remove("${prefix}has")
+            .remove("${prefix}x")
+            .remove("${prefix}y")
             .apply()
     }
 
@@ -937,6 +1019,8 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         collapsedActionButton?.setOnClickListener {
             if (runPhase != RunPhase.IDLE) {
                 stopRun(interrupted = false)
+            } else if (isProbing) {
+                stopUiProbe()
             } else {
                 val editing = markers.getActiveEditingSlot()
                 if (editing != null) {
@@ -976,31 +1060,53 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             copyInspectorReadout()
         }
 
+        probeSampleToggle?.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val selected = if (checkedId == R.id.probeSample1xButton) {
+                CheckoutProbe.ALT_SAMPLE_COUNT
+            } else {
+                CheckoutProbe.DEFAULT_SAMPLE_COUNT
+            }
+            if (selected != probeSampleCount) {
+                probeSampleCount = selected
+                if (!isLoadingPrefs) {
+                    commonPrefs.edit().putInt(KEY_PROBE_SAMPLE_COUNT, selected).apply()
+                }
+            }
+        }
+
+        probeSetPinButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            if (runPhase != RunPhase.IDLE || isProbing) return@setOnClickListener
+            onProbePinSetClicked()
+        }
+
+        probeClearPinButton?.setOnClickListener {
+            clearInputFocusAndRestoreFlags()
+            if (runPhase != RunPhase.IDLE || isProbing) return@setOnClickListener
+            onProbePinClearClicked()
+            updateToolsUi()
+        }
+
         probeButton?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
-            triggerNetworkProbe()
+            if (isProbing) {
+                stopUiProbe()
+            } else {
+                triggerUiCheckoutProbe()
+            }
         }
 
-        applyLeadButton?.setOnClickListener {
+        copyProbeLogButton?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
-            applyProbeLeadTime()
+            copyProbeLog()
         }
 
-        leadChip450?.setOnClickListener {
+        applyProbeButton?.setOnClickListener {
             clearInputFocusAndRestoreFlags()
-            applyLeadTimeMs(450L)
-        }
-        leadChip500?.setOnClickListener {
-            clearInputFocusAndRestoreFlags()
-            applyLeadTimeMs(500L)
-        }
-        leadChip525?.setOnClickListener {
-            clearInputFocusAndRestoreFlags()
-            applyLeadTimeMs(525L)
-        }
-        leadChip550?.setOnClickListener {
-            clearInputFocusAndRestoreFlags()
-            applyLeadTimeMs(550L)
+            val result = lastProbeResult ?: return@setOnClickListener
+            if (runPhase != RunPhase.IDLE || isProbing) return@setOnClickListener
+            applyProbeResult(result)
         }
 
         copyT1LogButton?.setOnClickListener {
@@ -1033,31 +1139,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
             installInputFocusHandling(input, nextInput = null, padDigits = 3, maxVal = 999)
             input.doAfterTextChanged { onTargetTimeFieldChanged() }
         }
-
-        probeUrlInput?.let { input ->
-            installInputFocusHandling(input)
-            input.doAfterTextChanged { editable ->
-                if (isLoadingPrefs) return@doAfterTextChanged
-                val trimmed = editable?.toString().orEmpty().trim()
-                if (trimmed.isNotEmpty()) {
-                    commonPrefs.edit().putString(KEY_PROBE_URL, trimmed).apply()
-                }
-            }
-        }
-
-        probeBaseLeadInput?.let { input ->
-            installInputFocusHandling(input)
-            input.doAfterTextChanged { editable ->
-                if (isLoadingPrefs) return@doAfterTextChanged
-                val baseMs = NetworkProbe.parseBaseLeadMs(editable?.toString().orEmpty()) ?: return@doAfterTextChanged
-                commonPrefs.edit().putLong(KEY_PROBE_BASE_MS, baseMs).apply()
-                lastProbeResult?.let { current ->
-                    val updated = current.withBaseMs(baseMs)
-                    lastProbeResult = updated
-                    probeReadoutText?.text = updated.formatSummary()
-                }
-            }
-        }
     }
 
     private fun onTargetTimeFieldChanged() {
@@ -1076,8 +1157,6 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         addNotNull(targetSecondInput)
         addNotNull(targetMillisInput)
         addAll(modeInputs())
-        addNotNull(probeUrlInput)
-        addNotNull(probeBaseLeadInput)
     }
 
     private fun MutableList<EditText>.addNotNull(input: EditText?) {
@@ -1474,6 +1553,9 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         probeJob?.cancel()
         probeJob = null
         isProbing = false
+        isProbePollingActive = false
+        activeProbeTargetPackage = null
+        probeStage = ProbeStage.IDLE
         restoreExpandedAfterPlacement = false
         markers.resetPendingRestore()
         markers.setAllRunning(true)
@@ -1620,21 +1702,48 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         }
     }
 
+    private fun applyProbeSampleToggleUi() {
+        val checkedId = if (probeSampleCount == CheckoutProbe.ALT_SAMPLE_COUNT) {
+            R.id.probeSample1xButton
+        } else {
+            R.id.probeSample3xButton
+        }
+        probeSampleToggle?.let { toggle ->
+            if (toggle.checkedButtonId != checkedId) {
+                toggle.check(checkedId)
+            }
+        }
+    }
+
     private fun updateToolsUi() {
         val isIdle = runPhase == RunPhase.IDLE
-        inspectTargetButton?.isEnabled = isIdle
+        inspectTargetButton?.isEnabled = isIdle && !isProbing
         copyInspectorButton?.isEnabled = !lastInspectorReadout.isNullOrEmpty()
-        probeUrlInput?.isEnabled = isIdle && !isProbing
-        probeBaseLeadInput?.isEnabled = isIdle && !isProbing
-        probeButton?.isEnabled = isIdle && !isProbing
+
+        applyProbeSampleToggleUi()
+        probeSample1xButton?.isEnabled = isIdle && !isProbing
+        probeSample3xButton?.isEnabled = isIdle && !isProbing
+        probePinText?.text = formatProbePinStatus()
+        val hasPinTool = hasDedicatedProbePinTool()
+        probeSetPinButton?.visibility = if (hasPinTool) View.VISIBLE else View.GONE
+        probeSetPinButton?.isEnabled = isIdle && !isProbing
+        if (hasPinTool) {
+            probeSetPinButton?.setText(
+                if (isDedicatedProbePinEditing()) R.string.overlay_probe_pin_lock else R.string.overlay_probe_pin_set
+            )
+            probeClearPinButton?.visibility = if (isDedicatedProbePinSet()) View.VISIBLE else View.GONE
+            probeClearPinButton?.isEnabled = isIdle && !isProbing
+        } else {
+            probeClearPinButton?.visibility = View.GONE
+        }
+
+        probeButton?.isEnabled = isIdle
         probeButton?.setText(
-            if (isProbing) R.string.overlay_probe_probing else R.string.overlay_probe_action
+            if (isProbing) R.string.overlay_probe_stop else R.string.overlay_probe_start
         )
-        applyLeadButton?.isEnabled = isIdle && !isProbing && lastProbeResult != null
-        leadChip450?.isEnabled = isIdle
-        leadChip500?.isEnabled = isIdle
-        leadChip525?.isEnabled = isIdle
-        leadChip550?.isEnabled = isIdle
+        copyProbeLogButton?.isEnabled = !lastProbeLog.isNullOrEmpty()
+        applyProbeButton?.setText(getProbeApplyButtonTextRes())
+        applyProbeButton?.isEnabled = isIdle && !isProbing && lastProbeResult != null
 
         val showT1Log = hasT1LogTool()
         t1LogSection?.visibility = if (showT1Log) View.VISIBLE else View.GONE
@@ -1733,109 +1842,398 @@ abstract class BaseOverlayController(protected val host: OverlayHost) {
         host.mainHandler.postDelayed(reset, COPY_FEEDBACK_DURATION_MS)
     }
 
-    private fun currentProbeBaseMs(): Long {
-        val parsed = NetworkProbe.parseBaseLeadMs(probeBaseLeadInput?.text?.toString().orEmpty())
-        if (parsed != null) return parsed
-        return commonPrefs.getLong(KEY_PROBE_BASE_MS, NetworkProbe.DEFAULT_BASE_LEAD_MS)
-            .coerceIn(NetworkProbe.MIN_BASE_LEAD_MS, NetworkProbe.MAX_BASE_LEAD_MS)
+    private fun copyProbeLog() {
+        val text = lastProbeLog ?: return
+        val clipboard = host.serviceContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("UI Checkout Probe Log", text))
+
+        copyProbeLogFeedbackReset?.let { host.mainHandler.removeCallbacks(it) }
+        copyProbeLogButton?.setText(R.string.overlay_inspector_copied)
+        Toast.makeText(host.serviceContext, R.string.overlay_inspector_copied, Toast.LENGTH_SHORT).show()
+
+        val reset = Runnable {
+            copyProbeLogFeedbackReset = null
+            copyProbeLogButton?.setText(R.string.overlay_probe_copy_log)
+        }
+        copyProbeLogFeedbackReset = reset
+        host.mainHandler.postDelayed(reset, COPY_FEEDBACK_DURATION_MS)
     }
 
-    private fun triggerNetworkProbe() {
+    private fun drainProbeWakeups() {
+        while (probeWakeupChannel.tryReceive().isSuccess) {
+            // Drain stale signals before polling or waiting for fresh events.
+        }
+    }
+
+    private fun postProbePillStage(stage: ProbeStage, sampleIndex: Int) {
+        host.mainHandler.post {
+            if (isProbing && overlayView != null) {
+                probeStage = stage
+                probeSampleIndex = sampleIndex
+                updatePillUi()
+            }
+        }
+    }
+
+    private fun stopUiProbe() {
+        if (!isProbing && probeJob?.isActive != true) return
+        probeJob?.cancel()
+    }
+
+    private fun triggerUiCheckoutProbe() {
         if (isProbing || runPhase != RunPhase.IDLE) return
 
-        val rawUrl = probeUrlInput?.text?.toString().orEmpty()
-        val baseMs = currentProbeBaseMs()
-        commonPrefs.edit().putLong(KEY_PROBE_BASE_MS, baseMs).apply()
+        val probeCoords = resolveProbeCoordinates()
+        if (probeCoords == null) {
+            probeReadoutText?.let { readout ->
+                readout.setText(getProbeMissingPinErrorRes())
+                readout.setTextColor(errorColor(readout))
+            }
+            requestClampToScreen()
+            return
+        }
+
+        val pinX = probeCoords.rawX.roundToInt()
+        val pinY = probeCoords.rawY.roundToInt()
+        val requestedCount = CheckoutProbe.normalizeSampleCount(probeSampleCount)
 
         isProbing = true
+        probeStage = ProbeStage.WAIT_SHELL
+        probeSampleIndex = 1
+        probeSampleTotal = requestedCount
         lastProbeResult = null
+        lastProbeLog = null
         probeApplyStatusText?.visibility = View.GONE
         probeReadoutText?.let { readout ->
-            readout.setText(R.string.overlay_probe_running)
+            readout.text = getString(R.string.overlay_probe_running, 1, requestedCount)
             readout.setTextColor(
                 MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurfaceVariant)
             )
         }
+
+        setCollapsed(true)
         updateToolsUi()
+        updatePillUi()
 
         probeJob?.cancel()
-        probeJob = host.scope.launch {
+        probeJob = host.scope.launch(Dispatchers.Default) {
+            val samples = mutableListOf<CheckoutProbeSample>()
+            var lastTargetPackage: String? = null
+            var abortMessage: String? = null
+            var cancelledByUser = false
+
             try {
-                val probeOutcome = host.networkProbe.probe(rawUrl = rawUrl, baseMs = baseMs)
-                probeOutcome.onSuccess { result ->
-                    lastProbeResult = result.withBaseMs(currentProbeBaseMs())
-                    probeReadoutText?.let { readout ->
-                        readout.text = lastProbeResult?.formatSummary().orEmpty()
-                        readout.setTextColor(
-                            MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurface)
-                        )
+                for (sampleIdx in 1..requestedCount) {
+                    if (!isActive) {
+                        cancelledByUser = true
+                        break
                     }
-                }.onFailure { error ->
-                    lastProbeResult = null
-                    probeReadoutText?.let { readout ->
-                        val msg = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
-                        readout.text = getString(R.string.overlay_probe_failed, msg)
-                        readout.setTextColor(errorColor(readout))
+                    postProbePillStage(ProbeStage.WAIT_SHELL, sampleIdx)
+
+                    host.awaitGestureIdle(ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS + 120L)
+                    if (!isActive) {
+                        cancelledByUser = true
+                        break
+                    }
+
+                    val windowsBeforeTap = host.getInteractiveWindows()
+                    val targetPkg = NodeInspector.detectShopeePackageAt(
+                        windows = windowsBeforeTap,
+                        ownPackageName = host.ownPackageName,
+                        targetX = pinX,
+                        targetY = pinY
+                    )
+                    if (targetPkg == null) {
+                        abortMessage = getString(R.string.overlay_probe_no_shopee)
+                        break
+                    }
+                    lastTargetPackage = targetPkg
+
+                    // Safety guard: never tap "Buat Pesanan".
+                    val nodeAtPin = NodeInspector.inspectAt(
+                        windows = windowsBeforeTap,
+                        ownPackageName = host.ownPackageName,
+                        targetX = pinX,
+                        targetY = pinY
+                    )
+                    if (NodeInspector.isOrderButtonNode(nodeAtPin)) {
+                        abortMessage = getString(R.string.overlay_probe_unsafe_order_btn)
+                        break
+                    }
+
+                    activeProbeTargetPackage = targetPkg
+                    isProbePollingActive = true
+                    drainProbeWakeups()
+
+                    val tClick = SystemClock.elapsedRealtime()
+                    val dispatched = host.dispatchTap(
+                        probeCoords.rawX,
+                        probeCoords.rawY,
+                        ClickSchedule.SINGLE_TAP_STROKE_DURATION_MS
+                    )
+                    if (!dispatched) {
+                        isProbePollingActive = false
+                        samples.add(
+                            CheckoutProbeSample(
+                                index = sampleIdx,
+                                targetPackage = targetPkg,
+                                tClickElapsedMs = tClick,
+                                tShellElapsedMs = null,
+                                initialPriceState = null,
+                                tPriceElapsedMs = null,
+                                priceRp = null,
+                                backPressed = false,
+                                abortReason = "tap dispatch failed"
+                            )
+                        )
+                        abortMessage = getString(R.string.overlay_probe_tap_failed, sampleIdx, requestedCount)
+                        break
+                    }
+
+                    val deadline = tClick + CheckoutProbe.SAMPLE_TIMEOUT_MS
+                    var tShell: Long? = null
+                    var initialState: InitialPriceState? = null
+                    var tPrice: Long? = null
+                    var priceRp: Long? = null
+
+                    while (isActive) {
+                        drainProbeWakeups()
+                        val snapshot = NodeInspector.scanCheckoutWindowsForProbe(
+                            windows = host.getInteractiveWindows(),
+                            targetPackage = targetPkg,
+                            ownPackageName = host.ownPackageName,
+                            targetText = SplitConfig.DEFAULT_WAIT_TEXT,
+                            collectPrices = true
+                        )
+                        val scanElapsed = SystemClock.elapsedRealtime()
+
+                        if (tShell == null && snapshot.hasWatchButton) {
+                            tShell = scanElapsed
+                            initialState = CheckoutProbe.classifyInitialPriceState(snapshot)
+                            postProbePillStage(ProbeStage.WAIT_PRICE, sampleIdx)
+                        }
+
+                        if (tShell != null && tPrice == null && CheckoutProbe.isPriceReady(snapshot)) {
+                            tPrice = scanElapsed
+                            priceRp = snapshot.selectedPrice?.amount
+                            postProbePillStage(ProbeStage.DONE, sampleIdx)
+                            break
+                        }
+
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        if (nowElapsed >= deadline) {
+                            break
+                        }
+                        val remaining = (deadline - nowElapsed).coerceAtLeast(1L)
+                        withTimeoutOrNull(minOf(CheckoutProbe.POLL_INTERVAL_MS, remaining)) {
+                            probeWakeupChannel.receive()
+                        }
+                    }
+
+                    if (!isActive) {
+                        cancelledByUser = true
+                        break
+                    }
+
+                    if (tShell == null) {
+                        // tShell timed out: abort cleanly WITHOUT pressing Back.
+                        samples.add(
+                            CheckoutProbeSample(
+                                index = sampleIdx,
+                                targetPackage = targetPkg,
+                                tClickElapsedMs = tClick,
+                                tShellElapsedMs = null,
+                                initialPriceState = null,
+                                tPriceElapsedMs = null,
+                                priceRp = null,
+                                backPressed = false,
+                                abortReason = "tShell timeout (${CheckoutProbe.SAMPLE_TIMEOUT_MS}ms)"
+                            )
+                        )
+                        abortMessage = getString(R.string.overlay_probe_shell_timeout, sampleIdx, requestedCount)
+                        isProbePollingActive = false
+                        break
+                    }
+
+                    // Checkout confirmed open (tShell != null): wait 250ms, press Back, wait disappear + settle.
+                    delay(CheckoutProbe.BACK_PRE_DELAY_MS)
+                    if (!isActive) {
+                        cancelledByUser = true
+                        break
+                    }
+                    postProbePillStage(ProbeStage.BACK, sampleIdx)
+                    val backPressed = host.performGlobalBack()
+
+                    val disappearDeadline = SystemClock.elapsedRealtime() + CheckoutProbe.BACK_DISAPPEAR_TIMEOUT_MS
+                    while (isActive && SystemClock.elapsedRealtime() < disappearDeadline) {
+                        drainProbeWakeups()
+                        val checkSnap = NodeInspector.scanCheckoutWindowsForProbe(
+                            windows = host.getInteractiveWindows(),
+                            targetPackage = targetPkg,
+                            ownPackageName = host.ownPackageName,
+                            targetText = SplitConfig.DEFAULT_WAIT_TEXT,
+                            collectPrices = false
+                        )
+                        if (!checkSnap.hasWatchButton) {
+                            break
+                        }
+                        val rem = (disappearDeadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)
+                        withTimeoutOrNull(minOf(CheckoutProbe.POLL_INTERVAL_MS, rem)) {
+                            probeWakeupChannel.receive()
+                        }
+                    }
+
+                    isProbePollingActive = false
+
+                    val reason = if (tPrice == null) {
+                        "tPrice timeout (${CheckoutProbe.SAMPLE_TIMEOUT_MS}ms)"
+                    } else {
+                        null
+                    }
+                    samples.add(
+                        CheckoutProbeSample(
+                            index = sampleIdx,
+                            targetPackage = targetPkg,
+                            tClickElapsedMs = tClick,
+                            tShellElapsedMs = tShell,
+                            initialPriceState = initialState,
+                            tPriceElapsedMs = tPrice,
+                            priceRp = priceRp,
+                            backPressed = backPressed,
+                            abortReason = reason
+                        )
+                    )
+
+                    if (sampleIdx < requestedCount) {
+                        delay(CheckoutProbe.SETTLE_AFTER_BACK_MS)
                     }
                 }
             } catch (_: CancellationException) {
-                // Cancelled by overlay close or run start.
+                cancelledByUser = true
             } finally {
-                isProbing = false
-                probeJob = null
-                if (overlayView != null) {
+                isProbePollingActive = false
+                activeProbeTargetPackage = null
+                val finalSamples = samples.toList()
+                val finalPkg = lastTargetPackage
+                val finalAbortMsg = abortMessage
+                val wasCancelled = cancelledByUser
+                val result = if (finalPkg != null) {
+                    CheckoutProbe.computeResult(
+                        samples = finalSamples,
+                        targetPackage = finalPkg,
+                        pinX = pinX,
+                        pinY = pinY,
+                        requestedCount = requestedCount
+                    )
+                } else {
+                    null
+                }
+                val logText = CheckoutProbe.formatLog(
+                    pinX = pinX,
+                    pinY = pinY,
+                    targetPackage = finalPkg,
+                    requestedCount = requestedCount,
+                    samples = finalSamples,
+                    result = result
+                )
+
+                host.mainHandler.post {
+                    isProbing = false
+                    probeJob = null
+                    probeStage = ProbeStage.IDLE
+                    lastProbeResult = result
+                    lastProbeLog = logText
+
+                    if (overlayView == null) return@post
+
+                    probeReadoutText?.let { readout ->
+                        when {
+                            result != null -> {
+                                val summary = result.formatSummary()
+                                readout.text = if (finalAbortMsg != null) {
+                                    "$summary\n$finalAbortMsg"
+                                } else {
+                                    summary
+                                }
+                                readout.setTextColor(
+                                    MaterialColors.getColor(readout, com.google.android.material.R.attr.colorOnSurface)
+                                )
+                            }
+
+                            finalAbortMsg != null -> {
+                                readout.text = finalAbortMsg
+                                readout.setTextColor(errorColor(readout))
+                            }
+
+                            wasCancelled -> {
+                                readout.text = getString(
+                                    R.string.overlay_probe_stopped,
+                                    finalSamples.count { it.isSuccess },
+                                    requestedCount
+                                )
+                                readout.setTextColor(
+                                    MaterialColors.getColor(
+                                        readout,
+                                        com.google.android.material.R.attr.colorOnSurfaceVariant
+                                    )
+                                )
+                            }
+
+                            else -> {
+                                readout.setText(R.string.overlay_probe_price_timeout)
+                                readout.setTextColor(errorColor(readout))
+                            }
+                        }
+                    }
+
+                    if (runPhase == RunPhase.IDLE) {
+                        setCollapsed(false)
+                    }
                     updateToolsUi()
+                    updatePillUi()
                     requestClampToScreen()
                 }
             }
         }
     }
 
-    private fun applyProbeLeadTime() {
-        val current = lastProbeResult ?: return
-        val updated = current.withBaseMs(currentProbeBaseMs())
-        lastProbeResult = updated
-        probeReadoutText?.text = updated.formatSummary()
-        applyLeadTimeMs(updated.suggestedLeadMs)
+    protected fun showProbeApplyStatus(message: String, isError: Boolean) {
+        val statusView = probeApplyStatusText ?: return
+        statusView.text = message
+        statusView.setTextColor(if (isError) errorColor(statusView) else COLOR_GREEN)
+        statusView.visibility = View.VISIBLE
+        requestClampToScreen()
     }
 
-    private fun applyLeadTimeMs(leadMs: Long) {
+    protected fun applyLeadTimeMs(leadMs: Long) {
         if (runPhase != RunPhase.IDLE) return
 
-        val statusView = probeApplyStatusText
         val baseTime = baseTargetTime ?: parseTargetTimeFromFields()
         if (baseTime == null) {
-            statusView?.let {
-                it.setText(R.string.overlay_probe_apply_invalid_time)
-                it.setTextColor(errorColor(it))
-                it.visibility = View.VISIBLE
-            }
-            requestClampToScreen()
+            showProbeApplyStatus(getString(R.string.overlay_probe_apply_invalid_time), isError = true)
             return
         }
 
-        // Preserve unadjusted base target time so tapping Apply or quick chips never double-subtracts.
+        // Preserve unadjusted base target time so tapping Apply Lead never double-subtracts.
         baseTargetTime = baseTime
         val adjusted = ClickSchedule.subtractLeadTime(baseTime, leadMs)
         setTargetTimeFields(adjusted)
 
-        statusView?.let {
-            it.text = getString(
+        showProbeApplyStatus(
+            getString(
                 R.string.overlay_probe_applied,
                 leadMs,
                 ClickSchedule.formatLocalTime(baseTime),
                 ClickSchedule.formatLocalTime(adjusted)
-            )
-            it.setTextColor(COLOR_GREEN)
-            it.visibility = View.VISIBLE
-        }
-        requestClampToScreen()
+            ),
+            isError = false
+        )
     }
 
     companion object {
         private const val COMMON_PREFS_NAME = "autoclick_prefs"
-        private const val KEY_PROBE_BASE_MS = "probe_base_ms"
-        private const val KEY_PROBE_URL = "probe_url"
+        private const val KEY_PROBE_SAMPLE_COUNT = "probe_sample_count"
 
         private const val KEY_TARGET_HOUR = "target_hour"
         private const val KEY_TARGET_MINUTE = "target_minute"

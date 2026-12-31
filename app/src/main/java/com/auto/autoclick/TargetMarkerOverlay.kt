@@ -19,6 +19,7 @@ enum class TargetState {
 
 enum class TargetSlot(val label: String?, val prefKey: String) {
     SINGLE(null, "single"),
+    PROBE("P", "probe"),
     T1("1", "t1"),
     T2("2", "t2"),
     T3("3", "t3")
@@ -109,6 +110,7 @@ class TargetMarkerOverlay(
 
         val defaultYOffset = when (slot) {
             TargetSlot.SINGLE -> 0f
+            TargetSlot.PROBE -> host.dpToPx(64).toFloat()
             TargetSlot.T1 -> -host.dpToPx(64).toFloat()
             TargetSlot.T2 -> 0f
             TargetSlot.T3 -> host.dpToPx(64).toFloat()
@@ -252,6 +254,25 @@ class TargetMarkerOverlay(
                 setPassThrough(marker, true)
             }
         }
+    }
+
+    fun clearSlot(slot: TargetSlot) {
+        val marker = markers[slot] ?: return
+        val wm = host.windowManager
+        val view = marker.view
+        if (view != null) {
+            runCatching { wm.removeView(view) }
+        }
+        marker.view = null
+        marker.params = null
+        marker.state = TargetState.NONE
+        marker.hasCoordinates = false
+        marker.rawX = 0f
+        marker.rawY = 0f
+        if (activeEditingSlot == slot) {
+            activeEditingSlot = null
+        }
+        onUpdated(slot)
     }
 
     fun removeAll() {

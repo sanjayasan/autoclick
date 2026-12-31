@@ -23,13 +23,13 @@ interface OverlayHost {
     val windowManager: WindowManager
     val scope: CoroutineScope
     val ntpClient: NtpTimeClient
-    val networkProbe: NetworkProbe
     val mainHandler: Handler
     val ownPackageName: String
 
     fun getInteractiveWindows(): List<AccessibilityWindowInfo>
     fun dispatchTap(x: Float, y: Float, strokeDurationMs: Long): Boolean
     suspend fun awaitGestureIdle(maxWaitMs: Long)
+    fun performGlobalBack(): Boolean
     fun requestClose(kind: OverlayKind)
     fun getSharedPrefs(name: String): SharedPreferences
     fun dpToPx(dp: Int): Int

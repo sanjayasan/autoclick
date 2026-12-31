@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical">
@@ -116,14 +117,61 @@
             android:layout_marginBottom="5dp"
             android:background="?attr/colorOutlineVariant" />
 
-        <!-- Shopee Network Probe -->
-        <com.google.android.material.textview.MaterialTextView
-            android:layout_width="wrap_content"
+        <!-- UI Checkout Probe -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/overlay_probe_title"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="10sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.textview.MaterialTextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/overlay_probe_title"
+                android:textColor="?attr/colorOnSurfaceVariant"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <com.google.android.material.button.MaterialButtonToggleGroup
+                android:id="@+id/probeSampleToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:checkedButton="@id/probeSample3xButton"
+                app:selectionRequired="true"
+                app:singleSelection="true">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/probeSample1xButton"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="34dp"
+                    android:layout_height="22dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:text="@string/overlay_probe_samples_1x"
+                    android:textSize="9.5sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/probeSample3xButton"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="34dp"
+                    android:layout_height="22dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="2dp"
+                    android:text="@string/overlay_probe_samples_3x"
+                    android:textSize="9.5sp" />
+            </com.google.android.material.button.MaterialButtonToggleGroup>
+        </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -132,42 +180,88 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <EditText
-                android:id="@+id/probeUrlInput"
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/probePinText"
                 android:layout_width="0dp"
-                android:layout_height="28dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:background="@drawable/bg_input_field"
-                android:contentDescription="@string/overlay_probe_url_description"
+                android:ellipsize="end"
                 android:fontFamily="monospace"
-                android:hint="@string/overlay_probe_url_hint"
-                android:imeOptions="actionDone"
-                android:importantForAutofill="no"
-                android:inputType="textUri"
                 android:maxLines="1"
-                android:paddingStart="6dp"
-                android:paddingEnd="6dp"
-                android:selectAllOnFocus="true"
-                android:singleLine="true"
-                android:text="@string/overlay_probe_url_default"
-                android:textColor="?attr/colorOnSurface"
-                android:textColorHint="?attr/colorOnSurfaceVariant"
-                android:textSize="10sp" />
+                android:text="@string/overlay_probe_pin_unset"
+                android:textColor="?attr/colorOnSurfaceVariant"
+                android:textSize="9.5sp" />
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/probeButton"
-                style="@style/Widget.Material3.Button.TonalButton"
+                android:id="@+id/probeClearPinButton"
+                style="@style/Widget.Material3.Button.OutlinedButton"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
+                android:layout_height="24dp"
                 android:layout_marginStart="4dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:minWidth="0dp"
                 android:minHeight="0dp"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
-                android:text="@string/overlay_probe_action"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="@string/overlay_probe_pin_reset"
+                android:textSize="9.5sp"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/probeSetPinButton"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="24dp"
+                android:layout_marginStart="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
+                android:text="@string/overlay_probe_pin_set"
+                android:textSize="9.5sp"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/probeButton"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:text="@string/overlay_probe_start"
                 android:textSize="10sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/copyProbeLogButton"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginStart="4dp"
+                android:enabled="false"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
+                android:text="@string/overlay_probe_copy_log"
+                android:textSize="9.5sp" />
         </LinearLayout>
 
         <com.google.android.material.textview.MaterialTextView
@@ -184,137 +278,21 @@
             android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="9.5sp" />
 
-        <!-- Persisted Base (ms) + Apply -->
-        <LinearLayout
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/applyProbeButton"
+            style="@style/Widget.Material3.Button.OutlinedButton"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="26dp"
             android:layout_marginTop="4dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <com.google.android.material.textview.MaterialTextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="@string/overlay_probe_base_label"
-                android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="10sp" />
-
-            <EditText
-                android:id="@+id/probeBaseLeadInput"
-                android:layout_width="56dp"
-                android:layout_height="26dp"
-                android:layout_marginStart="5dp"
-                android:background="@drawable/bg_input_field"
-                android:digits="0123456789"
-                android:fontFamily="monospace"
-                android:fontFeatureSettings="tnum"
-                android:gravity="center"
-                android:imeOptions="actionDone"
-                android:importantForAutofill="no"
-                android:inputType="number"
-                android:maxLines="1"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:selectAllOnFocus="true"
-                android:singleLine="true"
-                android:text="450"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="10.5sp" />
-
-            <View
-                android:layout_width="0dp"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/applyLeadButton"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:enabled="false"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingStart="10dp"
-                android:paddingEnd="10dp"
-                android:text="@string/overlay_probe_apply"
-                android:textSize="10sp" />
-        </LinearLayout>
-
-        <!-- Quick 1-tap lead presets (450, 500, 525, 550 ms) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/leadChip450"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="24dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingStart="2dp"
-                android:paddingEnd="2dp"
-                android:text="@string/overlay_probe_chip_450"
-                android:textSize="10sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/leadChip500"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="24dp"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingStart="2dp"
-                android:paddingEnd="2dp"
-                android:text="@string/overlay_probe_chip_500"
-                android:textSize="10sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/leadChip525"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="24dp"
-                android:layout_marginStart="2dp"
-                android:layout_marginEnd="2dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingStart="2dp"
-                android:paddingEnd="2dp"
-                android:text="@string/overlay_probe_chip_525"
-                android:textSize="10sp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/leadChip550"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="24dp"
-                android:layout_marginStart="2dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingStart="2dp"
-                android:paddingEnd="2dp"
-                android:text="@string/overlay_probe_chip_550"
-                android:textSize="10sp" />
-        </LinearLayout>
+            android:enabled="false"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/overlay_probe_apply_lead"
+            android:textSize="10sp" />
 
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/probeApplyStatusText"

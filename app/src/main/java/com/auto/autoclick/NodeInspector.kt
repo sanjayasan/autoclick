@@ -206,6 +206,7 @@ data class InspectedNodeInfo(
 object NodeInspector {
     const val SHOPEE_MAIN_PACKAGE = "com.shopee.id"
     const val SHOPEE_LITE_PACKAGE = "com.shopee.lite.id"
+    val SHOPEE_PACKAGES: Set<String> = setOf(SHOPEE_MAIN_PACKAGE, SHOPEE_LITE_PACKAGE)
     val PERMISSION_CONTROLLER_PACKAGES: Set<String> = setOf(
         "com.google.android.permissioncontroller",
         "com.android.permissioncontroller"
@@ -617,6 +618,130 @@ object NodeInspector {
             val root = runCatching { window.root }.getOrNull() ?: continue
             try {
                 if (root.packageName?.toString() != targetPackage) {
+                    continue
+                }
+                val visited = IntArray(1)
+                scanCheckoutRecursive(root, depth = 0, visited = visited, state = state)
+            } finally {
+                recycleCompat(root)
+            }
+        }
+
+        val btnBounds = state.buttonBounds
+        val selectedPrice = if (collectPrices) {
+            selectBottomBarPrice(state.priceCandidates, btnBounds)
+        } else {
+            null
+        }
+
+        return CheckoutSnapshot(
+            hasWatchButton = btnBounds != null,
+            buttonBounds = btnBounds,
+            isLoading = state.isLoading,
+            selectedPrice = selectedPrice
+        )
+    }
+
+    /**
+     * Pure selector for the UI Checkout Probe target package: prefers a Shopee package
+     * whose window contains the probe pin coordinates, otherwise falls back to whichever
+     * Shopee package is currently visible.
+     */
+    internal fun selectShopeePackageForProbe(
+        windowsAtPoint: List<String>,
+        allVisibleShopeePackages: List<String>
+    ): String? {
+        return windowsAtPoint.firstOrNull { it in SHOPEE_PACKAGES }
+            ?: allVisibleShopeePackages.firstOrNull { it in SHOPEE_PACKAGES }
+    }
+
+    /**
+     * Returns true if the inspected node looks like the `"Buat Pesanan"` order button.
+     * Used as a safety guard so the UI Checkout Probe never accidentally taps it.
+     */
+    internal fun isOrderButtonNode(info: InspectedNodeInfo?): Boolean {
+        if (info == null) return false
+        val needle = SplitConfig.DEFAULT_WAIT_TEXT
+        return info.text?.contains(needle, ignoreCase = true) == true ||
+            info.contentDescription?.contains(needle, ignoreCase = true) == true
+    }
+
+    /**
+     * Detects which Shopee package (`com.shopee.id` or `com.shopee.lite.id`) owns the window
+     * at raw screen coordinates ([targetX], [targetY]), falling back to whichever Shopee
+     * package is currently visible in non-overlay interactive windows.
+     */
+    fun detectShopeePackageAt(
+        windows: List<AccessibilityWindowInfo>,
+        ownPackageName: String,
+        targetX: Int,
+        targetY: Int
+    ): String? {
+        val windowBounds = Rect()
+        val ordered = windows.sortedByDescending { it.layer }
+        val atPoint = mutableListOf<String>()
+        val allVisible = mutableListOf<String>()
+
+        for (window in ordered) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                runCatching { root.refresh() }
+                val pkg = root.packageName?.toString() ?: continue
+                if (pkg == ownPackageName) continue
+                if (pkg in SHOPEE_PACKAGES) {
+                    allVisible.add(pkg)
+                    window.getBoundsInScreen(windowBounds)
+                    if (windowBounds.contains(targetX, targetY)) {
+                        atPoint.add(pkg)
+                    }
+                }
+            } finally {
+                recycleCompat(root)
+            }
+        }
+
+        return selectShopeePackageForProbe(
+            windowsAtPoint = atPoint,
+            allVisibleShopeePackages = allVisible
+        )
+    }
+
+    /**
+     * Like [scanCheckoutWindows], but scoped strictly to [targetPackage] (excluding
+     * [ownPackageName] and accessibility overlays) and performs best-effort `root.refresh()`
+     * without ever dropping a window when `refresh()` returns false.
+     */
+    fun scanCheckoutWindowsForProbe(
+        windows: List<AccessibilityWindowInfo>,
+        targetPackage: String,
+        ownPackageName: String,
+        targetText: String = SplitConfig.DEFAULT_WAIT_TEXT,
+        collectPrices: Boolean = true
+    ): CheckoutSnapshot {
+        val needle = targetText.trim()
+        val state = CheckoutScanState(
+            needle = needle,
+            collectPrices = collectPrices
+        )
+
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                val initialPkg = root.packageName?.toString()
+                if (initialPkg == ownPackageName || initialPkg != targetPackage) {
+                    continue
+                }
+                // Best-effort refresh so cached trees stay current; never drop if refresh() returns false.
+                runCatching { root.refresh() }
+                val rootPkg = root.packageName?.toString()
+                if (rootPkg == ownPackageName || rootPkg != targetPackage) {
                     continue
                 }
                 val visited = IntArray(1)

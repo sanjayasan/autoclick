@@ -580,6 +580,43 @@ class SplitOverlayController(host: OverlayHost) : BaseOverlayController(host) {
             ?: TargetSlot.T3.takeIf { markers.getCoordinates(it) != null }
     }
 
+    override fun resolveProbeCoordinates(): TargetCoordinates? {
+        return markers.getLockedCoordinates(TargetSlot.T2)
+    }
+
+    override fun formatProbePinStatus(): String {
+        val t2Coords = markers.getLockedCoordinates(TargetSlot.T2)
+        return if (t2Coords != null) {
+            getString(
+                R.string.overlay_probe_pin_t2_locked,
+                t2Coords.rawX.roundToInt(),
+                t2Coords.rawY.roundToInt()
+            )
+        } else {
+            getString(R.string.overlay_probe_pin_t2_unset)
+        }
+    }
+
+    override fun getProbeMissingPinErrorRes(): Int = R.string.overlay_probe_no_pin_t2
+
+    override fun getProbeApplyButtonTextRes(): Int = R.string.overlay_probe_apply_fixed_delay
+
+    override fun applyProbeResult(result: CheckoutProbeResult) {
+        val delayMs = result.recommendedFixedDelayMs
+            .coerceIn(SplitConfig.MIN_FIXED_DELAY_MS, SplitConfig.MAX_FIXED_DELAY_MS)
+        splitFixedDelayInput?.setText(delayMs.toString())
+        modePrefs.edit().putLong(KEY_SPLIT_FIXED_DELAY_MS, delayMs).apply()
+        showProbeApplyStatus(
+            getString(
+                R.string.overlay_probe_applied_fixed_delay,
+                delayMs,
+                result.medianTotalMs,
+                result.jitterMs
+            ),
+            isError = false
+        )
+    }
+
     override fun prepareRun(): PreparedRun? {
         val t1 = markers.getLockedCoordinates(TargetSlot.T1)
         val t2 = markers.getLockedCoordinates(TargetSlot.T2)

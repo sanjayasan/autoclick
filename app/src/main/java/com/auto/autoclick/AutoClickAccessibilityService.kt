@@ -50,7 +50,6 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
         }
 
     override val ntpClient: NtpTimeClient = NtpTimeClient()
-    override val networkProbe: NetworkProbe = NetworkProbe()
     override val mainHandler: Handler
         get() = Companion.mainHandler
     override val ownPackageName: String
@@ -75,7 +74,7 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        activeController?.onAccessibilityEvent(event)
+        activeController?.handleAccessibilityEvent(event)
     }
 
     override fun onInterrupt() {
@@ -184,6 +183,10 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
         while (gestureInFlight.get() && SystemClock.elapsedRealtime() < deadline) {
             delay(GESTURE_POLL_MS)
         }
+    }
+
+    override fun performGlobalBack(): Boolean {
+        return runCatching { performGlobalAction(GLOBAL_ACTION_BACK) }.getOrDefault(false)
     }
 
     override fun requestClose(kind: OverlayKind) {
