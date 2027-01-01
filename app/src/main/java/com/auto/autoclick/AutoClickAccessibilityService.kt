@@ -142,7 +142,12 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
         return runCatching { windows }.getOrNull().orEmpty()
     }
 
-    override fun dispatchTap(x: Float, y: Float, strokeDurationMs: Long): Boolean {
+    override fun dispatchTap(
+        x: Float,
+        y: Float,
+        strokeDurationMs: Long,
+        onResult: ((elapsedMs: Long, completed: Boolean) -> Unit)?
+    ): Boolean {
         if (!gestureInFlight.compareAndSet(false, true)) {
             return false
         }
@@ -159,11 +164,15 @@ class AutoClickAccessibilityService : AccessibilityService(), OverlayHost {
                 gesture,
                 object : GestureResultCallback() {
                     override fun onCompleted(gestureDescription: GestureDescription?) {
+                        val elapsed = SystemClock.elapsedRealtime()
                         gestureInFlight.set(false)
+                        onResult?.invoke(elapsed, true)
                     }
 
                     override fun onCancelled(gestureDescription: GestureDescription?) {
+                        val elapsed = SystemClock.elapsedRealtime()
                         gestureInFlight.set(false)
+                        onResult?.invoke(elapsed, false)
                     }
                 },
                 mainHandler

@@ -85,7 +85,8 @@ data class CheckoutSnapshot(
     val hasWatchButton: Boolean,
     val buttonBounds: ScreenBounds?,
     val isLoading: Boolean,
-    val selectedPrice: PriceCandidate?
+    val selectedPrice: PriceCandidate?,
+    val anyAnchorVisible: Boolean = true
 )
 
 enum class WaitTextDecision {
@@ -229,6 +230,9 @@ object NodeInspector {
     private const val MAX_TRAVERSAL_DEPTH = 64
     private const val MAX_VISITED_NODES = 4_000
     private const val MAX_T1_BOX_NODES = 20
+    const val PROBE_LEAVE_BOX_HALF_WIDTH_PX = 200
+    const val PROBE_LEAVE_BOX_HALF_HEIGHT_PX = 100
+    private const val MAX_PROBE_LEAVE_ANCHORS = 12
     const val KLAIM_BUTTON_KEYWORD = "Klaim"
 
     private val RUPIAH_PRICE_REGEX = Regex("^Rp\\s?[\\d.]+$", RegexOption.IGNORE_CASE)
@@ -710,21 +714,154 @@ object NodeInspector {
     }
 
     /**
+     * Pure selector for probe leave-detection anchors (`tLeave`): prefers the exact text or
+     * contentDescription of the tapped node under the probe pin when non-empty; otherwise falls
+     * back to distinct non-empty visible texts captured in the `±200x±100px` pre-tap box.
+     * Returned strings are whitespace-normalized and lowercased for fast poll matching.
+     */
+    internal fun selectProbeLeaveAnchors(
+        nodeAtPinText: String?,
+        nodeAtPinDesc: String?,
+        boxTexts: Collection<String>
+    ): Set<String> {
+        val normText = ClickSchedule.normalizeClaimedText(nodeAtPinText)
+        if (normText.isNotEmpty()) {
+            return setOf(normText.lowercase(Locale.ROOT))
+        }
+        val normDesc = ClickSchedule.normalizeClaimedText(nodeAtPinDesc)
+        if (normDesc.isNotEmpty()) {
+            return setOf(normDesc.lowercase(Locale.ROOT))
+        }
+        val anchors = LinkedHashSet<String>()
+        for (raw in boxTexts) {
+            val norm = ClickSchedule.normalizeClaimedText(raw)
+            if (norm.isNotEmpty()) {
+                anchors.add(norm.lowercase(Locale.ROOT))
+                if (anchors.size >= MAX_PROBE_LEAVE_ANCHORS) break
+            }
+        }
+        return anchors
+    }
+
+    /**
+     * Snapshots distinct visible non-empty texts intersecting a bounding box centered on
+     * ([centerX], [centerY]) with half-extents ([halfWidthPx], [halfHeightPx]), scoped
+     * strictly to [targetPackage] (excluding [ownPackageName] and accessibility overlays).
+     */
+    fun captureProbeAnchorTexts(
+        windows: List<AccessibilityWindowInfo>,
+        targetPackage: String,
+        ownPackageName: String,
+        centerX: Int,
+        centerY: Int,
+        halfWidthPx: Int = PROBE_LEAVE_BOX_HALF_WIDTH_PX,
+        halfHeightPx: Int = PROBE_LEAVE_BOX_HALF_HEIGHT_PX
+    ): List<String> {
+        val box = createCenteredBox(centerX, centerY, halfWidthPx, halfHeightPx)
+        val boxRect = Rect(box.left, box.top, box.right, box.bottom)
+        val windowRect = Rect()
+        val rect = Rect()
+        val collected = mutableListOf<String>()
+        val seenLower = HashSet<String>()
+
+        for (window in windows) {
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) {
+                continue
+            }
+            val root = runCatching { window.root }.getOrNull() ?: continue
+            try {
+                val initialPkg = root.packageName?.toString()
+                if (initialPkg == ownPackageName || initialPkg != targetPackage) {
+                    continue
+                }
+                runCatching { root.refresh() }
+                val rootPkg = root.packageName?.toString()
+                if (rootPkg == ownPackageName || rootPkg != targetPackage) {
+                    continue
+                }
+                window.getBoundsInScreen(windowRect)
+                if (!Rect.intersects(windowRect, boxRect)) {
+                    continue
+                }
+                val visited = IntArray(1)
+                collectProbeAnchorsRecursive(root, boxRect, rect, depth = 0, visited = visited, seenLower = seenLower, out = collected)
+            } finally {
+                recycleCompat(root)
+            }
+        }
+        return collected
+    }
+
+    private fun collectProbeAnchorsRecursive(
+        node: AccessibilityNodeInfo,
+        boxRect: Rect,
+        rect: Rect,
+        depth: Int,
+        visited: IntArray,
+        seenLower: HashSet<String>,
+        out: MutableList<String>
+    ) {
+        if (depth > MAX_TRAVERSAL_DEPTH || visited[0] >= MAX_VISITED_NODES || out.size >= MAX_PROBE_LEAVE_ANCHORS) {
+            return
+        }
+        visited[0]++
+
+        if (!node.isVisibleToUser) {
+            return
+        }
+
+        node.getBoundsInScreen(rect)
+        val intersectsBox = !rect.isEmpty && Rect.intersects(rect, boxRect)
+        if (depth > 0 && !intersectsBox && !rect.isEmpty) {
+            return
+        }
+
+        if (intersectsBox) {
+            val normText = ClickSchedule.normalizeClaimedText(node.text?.toString())
+            if (normText.isNotEmpty() && seenLower.add(normText.lowercase(Locale.ROOT))) {
+                out.add(normText)
+            } else if (normText.isEmpty()) {
+                val normDesc = ClickSchedule.normalizeClaimedText(node.contentDescription?.toString())
+                if (normDesc.isNotEmpty() && seenLower.add(normDesc.lowercase(Locale.ROOT))) {
+                    out.add(normDesc)
+                }
+            }
+        }
+
+        val childCount = node.childCount
+        for (i in 0 until childCount) {
+            if (visited[0] >= MAX_VISITED_NODES || out.size >= MAX_PROBE_LEAVE_ANCHORS) break
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            try {
+                collectProbeAnchorsRecursive(child, boxRect, rect, depth + 1, visited, seenLower, out)
+            } finally {
+                recycleCompat(child)
+            }
+        }
+    }
+
+    /**
      * Like [scanCheckoutWindows], but scoped strictly to [targetPackage] (excluding
      * [ownPackageName] and accessibility overlays) and performs best-effort `root.refresh()`
      * without ever dropping a window when `refresh()` returns false.
+     *
+     * When [anchorTextsLower] is non-empty, also reports via [CheckoutSnapshot.anyAnchorVisible]
+     * whether any of those pre-tap normalized lowercase anchor texts remain visible in the same
+     * single traversal pass (used to record `tLeave`).
      */
     fun scanCheckoutWindowsForProbe(
         windows: List<AccessibilityWindowInfo>,
         targetPackage: String,
         ownPackageName: String,
         targetText: String = SplitConfig.DEFAULT_WAIT_TEXT,
-        collectPrices: Boolean = true
+        collectPrices: Boolean = true,
+        anchorTextsLower: Set<String> = emptySet()
     ): CheckoutSnapshot {
         val needle = targetText.trim()
         val state = CheckoutScanState(
             needle = needle,
-            collectPrices = collectPrices
+            collectPrices = collectPrices,
+            anchorTextsLower = anchorTextsLower
         )
 
         for (window in windows) {
@@ -762,7 +899,8 @@ object NodeInspector {
             hasWatchButton = btnBounds != null,
             buttonBounds = btnBounds,
             isLoading = state.isLoading,
-            selectedPrice = selectedPrice
+            selectedPrice = selectedPrice,
+            anyAnchorVisible = if (anchorTextsLower.isEmpty()) true else state.anyAnchorVisible
         )
     }
 
@@ -1179,8 +1317,10 @@ object NodeInspector {
     private class CheckoutScanState(
         val needle: String,
         val collectPrices: Boolean,
+        val anchorTextsLower: Set<String> = emptySet(),
         var buttonBounds: ScreenBounds? = null,
         var isLoading: Boolean = false,
+        var anyAnchorVisible: Boolean = false,
         val priceCandidates: MutableList<PriceCandidate> = mutableListOf(),
         val rect: Rect = Rect()
     )
@@ -1202,6 +1342,18 @@ object NodeInspector {
 
         val textStr = node.text?.toString()
         val descStr = node.contentDescription?.toString()
+
+        if (!state.anyAnchorVisible && state.anchorTextsLower.isNotEmpty()) {
+            val normText = ClickSchedule.normalizeClaimedText(textStr)
+            if (normText.isNotEmpty() && normText.lowercase(Locale.ROOT) in state.anchorTextsLower) {
+                state.anyAnchorVisible = true
+            } else {
+                val normDesc = ClickSchedule.normalizeClaimedText(descStr)
+                if (normDesc.isNotEmpty() && normDesc.lowercase(Locale.ROOT) in state.anchorTextsLower) {
+                    state.anyAnchorVisible = true
+                }
+            }
+        }
 
         if (!state.isLoading && containsLoadingKeyword(textStr, descStr, isVisibleToUser = true)) {
             state.isLoading = true

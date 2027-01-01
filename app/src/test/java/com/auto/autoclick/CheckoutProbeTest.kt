@@ -262,11 +262,12 @@ class CheckoutProbeTest {
         val table = CheckoutProbe.buildInlineTable(samples, result, offsetMs = 500, requestedCount = 3, zoneId = utc)
         val lines = table.text.lines()
 
-        assertEquals("Med Rp0:533 API:511 ±124ms Rp19.000", lines[0])
-        assertEquals("#  Clk     Rp0     Price   ΔRp0", lines[1])
-        assertEquals("1  04.500  05.117  05.669  617", lines[2])
-        assertEquals("2  07.500  07.950! 08.420  450", lines[3])
-        assertEquals("3  10.502  TIMEOUT", lines[4])
+        assertEquals("Cold#1 Rp0:617 API:552", lines[0])
+        assertEquals("Warm#2 Rp0:450 API:470 Rp19.000", lines[1])
+        assertEquals("#  Clk     Rp0     Price   ΔRp0", lines[2])
+        assertEquals("1  04.500  05.117  05.669  617", lines[3])
+        assertEquals("2  07.500  07.950! 08.420  450", lines[4])
+        assertEquals("3  10.502  TIMEOUT", lines[5])
 
         assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "05.117" && it.tone == ProbeCellTone.OK_GREEN })
         assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "07.950!" && it.tone == ProbeCellTone.EARLY_AMBER })
@@ -278,7 +279,7 @@ class CheckoutProbeTest {
         )
         val zeroResult = CheckoutProbe.computeResult(zeroSamples, "com.shopee.id", 100, 200, 0, 1)!!
         val zeroTable = CheckoutProbe.buildInlineTable(zeroSamples, zeroResult, offsetMs = 0, requestedCount = 1, zoneId = utc)
-        assertEquals("Med Rp0:300 API:200 Rp19.000", zeroTable.text.lines()[0])
+        assertEquals("Cold Rp0:300 API:200 Rp19.000", zeroTable.text.lines()[0])
         assertEquals("1  05.000  05.300  05.500  300", zeroTable.text.lines()[2])
         assertFalse(zeroTable.spans.any { it.tone == ProbeCellTone.EARLY_AMBER || it.tone == ProbeCellTone.OK_GREEN })
 
@@ -287,7 +288,7 @@ class CheckoutProbeTest {
             CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 5, 500), utcMs(11, 11, 5, 500), 1_000L, 1_600L, InitialPriceState.MEMUAT, null, null, true, "tPrice timeout (5000ms)")
         )
         val ptTable = CheckoutProbe.buildInlineTable(priceTimeoutSamples, null, offsetMs = 500, requestedCount = 1, zoneId = utc)
-        assertEquals("Med Rp0:-- API:-- (0/1 ok)", ptTable.text.lines()[0])
+        assertEquals("Cold Rp0:-- API:-- (0/1 ok)", ptTable.text.lines()[0])
         assertEquals("1  05.500  06.100  TIMEOUT 600", ptTable.text.lines()[2])
         assertTrue(ptTable.spans.any { tableText -> tableText.tone == ProbeCellTone.ERROR_RED && ptTable.text.substring(tableText.start, tableText.end) == "TIMEOUT" })
         assertTrue(ptTable.spans.any { tableText -> tableText.tone == ProbeCellTone.OK_GREEN && ptTable.text.substring(tableText.start, tableText.end) == "06.100" })
@@ -369,5 +370,135 @@ class CheckoutProbeTest {
         assertTrue(NodeInspector.isOrderButtonNode(orderNode))
         assertFalse(NodeInspector.isOrderButtonNode(buyNode))
         assertFalse(NodeInspector.isOrderButtonNode(null))
+    }
+
+    @Test
+    fun parseSweepGapAndNormalPrice_enforcesBounds() {
+        assertEquals(-500, CheckoutProbe.parseStepMs("-500"))
+        assertEquals(0, CheckoutProbe.parseStepMs("0"))
+        assertEquals(500, CheckoutProbe.parseStepMs("500"))
+        assertNull(CheckoutProbe.parseStepMs("-501"))
+        assertNull(CheckoutProbe.parseStepMs("501"))
+        assertNull(CheckoutProbe.parseStepMs("-"))
+        assertNull(CheckoutProbe.parseStepMs(""))
+
+        assertEquals(0, CheckoutProbe.parseGapSeconds("0"))
+        assertEquals(60, CheckoutProbe.parseGapSeconds("60"))
+        assertNull(CheckoutProbe.parseGapSeconds("-1"))
+        assertNull(CheckoutProbe.parseGapSeconds("61"))
+
+        assertEquals(1L, CheckoutProbe.parseNormalPriceRp("1"))
+        assertEquals(50_000L, CheckoutProbe.parseNormalPriceRp("50000"))
+        assertNull(CheckoutProbe.parseNormalPriceRp("0"))
+        assertNull(CheckoutProbe.parseNormalPriceRp(""))
+
+        assertEquals(500, CheckoutProbe.computeRunOffsetMs(500, 0, 3))
+        assertEquals(500, CheckoutProbe.computeRunOffsetMs(500, -250, 0))
+        assertEquals(250, CheckoutProbe.computeRunOffsetMs(500, -250, 1))
+        assertEquals(0, CheckoutProbe.computeRunOffsetMs(500, -250, 2))
+        assertEquals(0, CheckoutProbe.computeRunOffsetMs(500, -250, 3))
+        assertEquals(999, CheckoutProbe.computeRunOffsetMs(800, 150, 2))
+
+        assertEquals(900L, CheckoutProbe.computePostBackDelayMs(0))
+        assertEquals(5_000L, CheckoutProbe.computePostBackDelayMs(5))
+    }
+
+    @Test
+    fun offsetSweep_tintsEachRowByItsOwnRunOffset() {
+        val samples = listOf(
+            // offset 500: shell :05.100 >= :05.000 -> green
+            CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 4, 500), utcMs(11, 11, 4, 500), 1_000L, 1_600L, InitialPriceState.RP0, 2_000L, 19_000L, true),
+            // offset 250: shell :06.950 < :07.000 -> amber + "!"
+            CheckoutProbeSample(2, "com.shopee.id", utcMs(11, 11, 6, 250), utcMs(11, 11, 6, 250), 3_000L, 3_700L, InitialPriceState.RP0, 4_100L, 19_000L, true),
+            // offset 0: no tint
+            CheckoutProbeSample(3, "com.shopee.id", utcMs(11, 11, 9, 0), utcMs(11, 11, 9, 0), 5_000L, 5_600L, InitialPriceState.RP0, 6_000L, 19_000L, true)
+        )
+        val result = CheckoutProbe.computeResult(samples, "com.shopee.id", 540, 1800, 500, 3, stepMs = -250)!!
+        val table = CheckoutProbe.buildInlineTable(samples, result, offsetMs = 500, requestedCount = 3, zoneId = utc, stepMs = -250)
+        assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "05.100" && it.tone == ProbeCellTone.OK_GREEN })
+        assertTrue(table.spans.any { table.text.substring(it.start, it.end) == "06.950!" && it.tone == ProbeCellTone.EARLY_AMBER })
+        assertFalse(table.spans.any { table.text.substring(it.start, it.end).startsWith("09.600") })
+
+        val log = CheckoutProbe.formatLog(540, 1800, "com.shopee.id", 500, 3, samples, result, utc, stepMs = -250)
+        assertTrue(log.contains("step=-250ms"))
+        assertTrue(log.contains("[offset=250ms]"))
+        assertTrue(log.contains("[offset=0ms]"))
+    }
+
+    @Test
+    fun dropMode_flagsHitAndEarly_andFormatsShortDropClock() {
+        assertEquals("59.450", CheckoutProbe.formatSecondMillis(utcMs(12, 0, 59, 450), utc))
+        assertEquals(DropVerdict.HIT, CheckoutProbe.evaluateDropVerdict(19_000L, 50_000L))
+        assertEquals(DropVerdict.EARLY, CheckoutProbe.evaluateDropVerdict(50_000L, 50_000L))
+        assertEquals(DropVerdict.EARLY, CheckoutProbe.evaluateDropVerdict(55_000L, 50_000L))
+        assertNull(CheckoutProbe.evaluateDropVerdict(19_000L, null))
+        assertNull(CheckoutProbe.evaluateDropVerdict(null, 50_000L))
+
+        val hitSample = listOf(
+            CheckoutProbeSample(1, "com.shopee.lite.id", utcMs(12, 0, 59, 450), utcMs(12, 0, 59, 451), 1_000L, 1_617L, InitialPriceState.RP0, 2_272L, 19_000L, true)
+        )
+        val hitRes = CheckoutProbe.computeResult(hitSample, "com.shopee.lite.id", 540, 1800, 450, 1, mode = ProbeMode.DROP, normalPriceRp = 50_000L)!!
+        assertEquals(DropVerdict.HIT, hitRes.dropVerdict)
+        val hitTable = CheckoutProbe.buildInlineTable(hitSample, hitRes, offsetMs = 450, requestedCount = 1, zoneId = utc, mode = ProbeMode.DROP)
+        assertEquals("Cold Rp0:617 API:655 Rp19.000 HIT", hitTable.text.lines()[0])
+        assertTrue(hitTable.spans.any { hitTable.text.substring(it.start, it.end) == "HIT" && it.tone == ProbeCellTone.OK_GREEN })
+
+        val earlySample = listOf(
+            CheckoutProbeSample(1, "com.shopee.lite.id", utcMs(12, 0, 59, 450), utcMs(12, 0, 59, 451), 1_000L, 1_617L, InitialPriceState.RP0, 2_272L, 50_000L, true)
+        )
+        val earlyRes = CheckoutProbe.computeResult(earlySample, "com.shopee.lite.id", 540, 1800, 450, 1, mode = ProbeMode.DROP, normalPriceRp = 50_000L)!!
+        assertEquals(DropVerdict.EARLY, earlyRes.dropVerdict)
+        val earlyTable = CheckoutProbe.buildInlineTable(earlySample, earlyRes, offsetMs = 450, requestedCount = 1, zoneId = utc, mode = ProbeMode.DROP)
+        assertEquals("Cold Rp0:617 API:655 Rp50.000 EARLY", earlyTable.text.lines()[0])
+        assertTrue(earlyTable.spans.any { earlyTable.text.substring(it.start, it.end) == "EARLY" && it.tone == ProbeCellTone.EARLY_AMBER })
+
+        val log = CheckoutProbe.formatLog(
+            540, 1800, "com.shopee.lite.id", 450, 1, hitSample, hitRes, utc,
+            mode = ProbeMode.DROP, normalPriceRp = 50_000L, dropTimeText = "12:00:59.450"
+        )
+        assertTrue(log.contains("mode=DROP"))
+        assertTrue(log.contains("at=12:00:59.450"))
+        assertTrue(log.contains("[HIT]"))
+        assertTrue(log.contains("Verdict: HIT"))
+    }
+
+    @Test
+    fun coldWarmSeparation_andMicroTimestamps_inTableAndLog() {
+        val samples = listOf(
+            CheckoutProbeSample(1, "com.shopee.id", utcMs(11, 11, 4, 500), utcMs(11, 11, 4, 501), 1_000L, 1_617L, InitialPriceState.RP0, 2_272L, 19_000L, true, tUpElapsedMs = 1_018L, tLeaveElapsedMs = 1_210L),
+            CheckoutProbeSample(2, "com.shopee.id", utcMs(11, 11, 14, 500), utcMs(11, 11, 14, 501), 10_000L, 10_600L, InitialPriceState.RP0, 11_100L, 19_000L, true, tUpElapsedMs = 10_020L, tLeaveElapsedMs = 10_200L),
+            CheckoutProbeSample(3, "com.shopee.id", utcMs(11, 11, 24, 500), utcMs(11, 11, 24, 501), 20_000L, 20_606L, InitialPriceState.RP0, 21_141L, 19_000L, true, tUpCancelled = true, tLeaveElapsedMs = null),
+            CheckoutProbeSample(4, "com.shopee.id", utcMs(11, 11, 34, 500), utcMs(11, 11, 34, 501), 30_000L, 30_620L, InitialPriceState.RP0, 31_268L, 19_000L, true, tUpElapsedMs = 30_022L, tLeaveElapsedMs = 30_220L)
+        )
+        val result = CheckoutProbe.computeResult(samples, "com.shopee.id", 540, 1800, 500, 4, gapSeconds = 10)!!
+        assertEquals(617L, result.coldShellMs)
+        assertEquals(655L, result.coldApiMs)
+        assertEquals("#2-4", result.warmRangeLabel)
+        assertEquals(606L, result.warmMedianShellMs)
+        assertEquals(535L, result.warmMedianApiMs)
+        assertEquals(20L, result.medianUpMs)
+        assertEquals(210L, result.medianLeaveMs)
+
+        val table = CheckoutProbe.buildInlineTable(samples, result, offsetMs = 500, requestedCount = 4, zoneId = utc)
+        assertEquals("Cold#1 Rp0:617 API:655", table.text.lines()[0])
+        assertEquals("Warm#2-4 Rp0:606 API:535 ±84ms Rp19.000", table.text.lines()[1])
+
+        val log = CheckoutProbe.formatLog(540, 1800, "com.shopee.id", 500, 4, samples, result, utc, gapSeconds = 10)
+        assertTrue(log.contains("gap=10s"))
+        assertTrue(log.contains("up: +18ms | leave: +210ms | shell: +617ms | api: +655ms"))
+        assertTrue(log.contains("up: cancel | leave: n/a | shell: +606ms | api: +535ms"))
+        assertTrue(log.contains("Median Up: 20ms"))
+        assertTrue(log.contains("Median Leave: 210ms"))
+        assertTrue(log.contains("Cold (#1): shell=617ms, api=655ms, total=1272ms"))
+        assertTrue(log.contains("Warm Median (#2..N, n=3): shell=606ms, api=535ms, total=1141ms, jitter=84ms"))
+
+        assertEquals(
+            setOf("beli sekarang"),
+            NodeInspector.selectProbeLeaveAnchors("Beli\nSekarang", null, listOf("Rp50.000", "Keranjang"))
+        )
+        assertEquals(
+            setOf("checkout", "rp50.000"),
+            NodeInspector.selectProbeLeaveAnchors(null, null, listOf("Checkout", "Rp50.000"))
+        )
     }
 }

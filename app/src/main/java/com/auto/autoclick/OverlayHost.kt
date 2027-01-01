@@ -27,7 +27,12 @@ interface OverlayHost {
     val ownPackageName: String
 
     fun getInteractiveWindows(): List<AccessibilityWindowInfo>
-    fun dispatchTap(x: Float, y: Float, strokeDurationMs: Long): Boolean
+    fun dispatchTap(
+        x: Float,
+        y: Float,
+        strokeDurationMs: Long,
+        onResult: ((elapsedMs: Long, completed: Boolean) -> Unit)? = null
+    ): Boolean
     suspend fun awaitGestureIdle(maxWaitMs: Long)
     fun performGlobalBack(): Boolean
     fun requestClose(kind: OverlayKind)
